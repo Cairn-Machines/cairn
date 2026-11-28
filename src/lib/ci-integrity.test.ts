@@ -50,8 +50,9 @@ describe('release validation boundary', () => {
     expect(wrapper).toMatch(/trap cleanup EXIT/)
 
     const { checks } = JSON.parse(readFileSync(join(process.cwd(), '.drove.json'), 'utf8'))
-    expect(checks.indexOf('npm run test:integration:local')).toBeGreaterThan(checks.indexOf('npm run build'))
-    expect(checks.indexOf('npm run build')).toBeGreaterThanOrEqual(0)
+    const at = (s: string) => checks.findIndex((c: string) => c === s || c.endsWith(' ' + s))
+    expect(at('npm run test:integration:local')).toBeGreaterThan(at('npm run build'))
+    expect(at('npm run build')).toBeGreaterThanOrEqual(0)
   })
 
   it('no workflow calls cairn-discord-send', () => {
