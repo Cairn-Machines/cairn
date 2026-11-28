@@ -16,9 +16,9 @@ describe('drove config', () => {
     expect(config.checks).toEqual([
       'npm run typecheck',
       'npm run lint',
-      'npm test',
+      'env -u CAIRN_INSTANCE -u CAIRN_API_KEY -u CAIRN_BASE_URL npm test',
       'npm run build',
-      'npm run test:integration:local',
+      'env -u CAIRN_INSTANCE -u CAIRN_API_KEY -u CAIRN_BASE_URL npm run test:integration:local',
     ])
   })
 
