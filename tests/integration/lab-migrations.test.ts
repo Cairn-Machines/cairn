@@ -135,7 +135,7 @@ describe('the Lab migrations', () => {
 
     // The transforms are in place once, not twice.
     const search = (await client.query(`select pg_get_functiondef('search_all'::regproc) as d`)).rows[0].d as string
-    expect(search.split('select * from subject_rows').length - 1).toBe(1)
+    expect(search.split('select * from subject_hits').length - 1).toBe(1)
     const feed = (
       await client.query(`select pg_get_functiondef('activity_feed(uuid, timestamptz, int, text, text, text[])'::regprocedure) as d`)
     ).rows[0].d as string

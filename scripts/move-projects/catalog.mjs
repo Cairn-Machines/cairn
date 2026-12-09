@@ -57,6 +57,7 @@ export const readCatalog = async (client) => {
        join pg_namespace n on n.oid = c.relnamespace
       where n.nspname = 'public' and c.relkind in ('r', 'p') and a.attnum > 0
         and not a.attisdropped and a.attgenerated = ''
+        and not (c.relname = 'task_notes' and a.attname = 'search_vector')
       order by c.relname, a.attnum`,
   )) {
     if (!columns.has(row.table)) columns.set(row.table, [])

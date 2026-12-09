@@ -9,6 +9,20 @@ out under **Breaking** with what to do about it.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`cairn check` no longer writes 30-40 MB to disk per search** (CAIRN-461). `search_all` parsed
+  every task note into a text-search vector on every call and sorted every row of every arm before
+  applying its limit; on the Lab instance one call took 8.7 s and wrote 37 MB, and the database had
+  written 203 GB of temporary files in seven weeks. Notes now keep a stored `search_vector`
+  (migration 091: a nullable column, a trigger and a GIN index, no table rewrite; it holds the table lock for a
+  fraction of a second), and `search_all` and `search_tasks` (migration 092) ask each
+  arm's GIN index for the matching rows first, rank only those, and fetch display columns for the few
+  that survive. Same rows, same ranks, same order; ties in rank now break by id. Migration 092
+  fills the existing notes in one transaction with row locks only (about 9 s per 40,000 notes) and
+  refuses to switch search over while any note has no vector; migration 093 drops the old, unread
+  expression index. No action from an operator.
+
 ## [0.26.1] — 2026-11-25
 
 ### Fixed

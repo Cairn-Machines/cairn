@@ -144,8 +144,9 @@ describe('search_all ranks by density, not length (064)', () => {
          join pg_namespace n on n.oid = p.pronamespace
         where n.nspname = 'public' and p.proname = 'search_all'`,
     )
-    expect(rows[0].d).toContain('ts_rank(c.vec, q.wide, 1|32)')
-    expect(rows[0].d).toContain('ts_rank(c.vec, coalesce(q.wide, q.precise), 1|32)')
+    // 092 ranks once per arm, on the narrow rows its GIN index returned; every one normalises.
+    expect(rows[0].d.split('(select tq from m), 1|32)').length - 1).toBe(5)
+    expect(rows[0].d).not.toMatch(/ts_rank\([^)]*\)(?!,)/)
   })
 
   it('puts the short entry above a long one that repeats the word', async () => {
