@@ -47,16 +47,8 @@
 -- a migration must not silently revert what earlier ones installed, the
 -- installed definitions are checked first for every behaviour this must carry.
 --
--- Rollback: restore the bodies from 056 and 073 (as transformed by 055 and 064)
--- and recreate 001's index: create index task_notes_search_idx on task_notes
--- using gin (to_tsvector('english'::regconfig, coalesce(note, ''))).
+-- Rollback: restore the bodies from 056 and 073 (as transformed by 055 and 064).
 -- ===========================================================================
-
--- Rows that predate 091's trigger. Row locks only, and the tasks' updated_at is
--- not stamped: 091 taught touch_task_from_note to ignore a change of the vector alone.
-update task_notes
-   set search_vector = to_tsvector('english'::regconfig, coalesce(note, ''))
- where search_vector is null;
 
 do $migration$
 declare
@@ -93,6 +85,23 @@ begin
   end if;
 end
 $migration$;
+
+-- Rows that predate 091's trigger. Row locks only, and the tasks' updated_at is
+-- not stamped: 091 taught touch_task_from_note to ignore a change of the vector alone.
+update task_notes
+   set search_vector = to_tsvector('english'::regconfig, coalesce(note, ''))
+ where search_vector is null;
+
+-- A note written across 091/092, or loaded with triggers off, would be invisible
+-- to the new functions. Refuse to switch over while any note has no vector.
+do $migration$
+begin
+  if exists (select 1 from task_notes where search_vector is null) then
+    raise exception '092: task_notes rows still have no search_vector; refusing to switch search over';
+  end if;
+end
+$migration$;
+
 
 create or replace function search_all(
   p_owner uuid,
@@ -481,4 +490,3 @@ as $function$
   limit p_limit;
 $function$;
 
-drop index if exists task_notes_search_idx;

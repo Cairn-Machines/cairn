@@ -852,7 +852,10 @@ Trigger side effects the importer must expect:
   the original time, re-set every subject's `updated_at` as the last step of the transaction
   with `subjects_touch` disabled (`alter table subjects disable trigger subjects_touch` …
   `enable trigger`). (`set local session_replication_role = replica` also works, but skips
-  every trigger listed here, and the importer then owns all of their effects.)
+  every trigger listed here, and the importer then owns all of their effects. It also skips
+  `task_notes_search_vector_trg` (CAIRN-461): after a trigger-less load of `task_notes`, fill
+  `search_vector` with `update task_notes set search_vector = to_tsvector('english'::regconfig,
+  coalesce(note, '')) where search_vector is null`, or those notes are invisible to search.)
 - **`lab_stages_touch`, `lab_tags_touch`, `subject_human_notes_touch`** (before update) set
   `updated_at = now()`; inserts are untouched.
 - **No stage notes are written by triggers.** Stage notes are written by the API on a move, so

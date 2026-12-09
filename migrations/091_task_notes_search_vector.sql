@@ -16,6 +16,11 @@
 -- own transaction (scripts/migrate.mjs), which is why this is two files: the
 -- ALTER's lock must not be held through the backfill.
 --
+-- This file does hold ACCESS EXCLUSIVE on task_notes until it commits, through the
+-- index build too: the build only reads the heap of an all-null column, so it is
+-- brief (about 0.2 s at 400,000 notes) but not instantaneous, and note reads and
+-- writes wait for it.
+--
 -- The lock_timeout makes the migration fail, and be retried on the next start,
 -- rather than queue behind a long transaction and stall every note write
 -- behind itself.
