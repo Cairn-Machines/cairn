@@ -9,6 +9,8 @@ out under **Breaking** with what to do about it.
 
 ## [Unreleased]
 
+## [0.26.2] — 2026-12-09
+
 ### Fixed
 
 - **`cairn check` no longer writes 30-40 MB to disk per search** (CAIRN-461). `search_all` parsed
@@ -2336,7 +2338,8 @@ which it became something somebody else could reasonably run.
   vitals, sweep transcripts from runtimes that have no session-end event.
 - Backup and restore-drill scripts, because an untested backup is not a backup.
 
-[Unreleased]: https://github.com/montytorr/cairn/compare/v0.26.1...HEAD
+[Unreleased]: https://github.com/montytorr/cairn/compare/v0.26.2...HEAD
+[0.26.2]: https://github.com/montytorr/cairn/compare/v0.26.1...v0.26.2
 [0.26.1]: https://github.com/montytorr/cairn/compare/v0.26.0...v0.26.1
 [0.26.0]: https://github.com/montytorr/cairn/compare/v0.25.7...v0.26.0
 [0.25.7]: https://github.com/montytorr/cairn/compare/v0.25.6...v0.25.7
