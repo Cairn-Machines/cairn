@@ -30,7 +30,7 @@ jobs:
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository
-    runs-on: [self-hosted, cairn]
+    runs-on: cm-pool
     timeout-minutes: 5
     outputs:
       current: ${{ steps.tip.outputs.current }}
@@ -83,7 +83,7 @@ jobs:
     if: needs.gate.outputs.current == 'true'
     # Runs on the box it deploys to, so there is no registry and no secrets
     # in transit — the image is built where it runs.
-    runs-on: [self-hosted, cairn]
+    runs-on: cm-pool
     timeout-minutes: 20
     env:
       DEPLOY_SHA: ${{ github.event.workflow_run.head_sha }}
