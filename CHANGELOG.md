@@ -9,6 +9,12 @@ out under **Breaking** with what to do about it.
 
 ## [Unreleased]
 
+## [0.26.3] — 2026-12-11
+
+### Changed
+
+- Our own deploy jobs run on the organisation runner pool (`cm-pool`) instead of a dedicated per-repository runner (#174). No change to the application, the API, the CLI or the schema; an operator has nothing to do.
+
 ## [0.26.2] — 2026-12-09
 
 ### Fixed
@@ -2338,7 +2344,8 @@ which it became something somebody else could reasonably run.
   vitals, sweep transcripts from runtimes that have no session-end event.
 - Backup and restore-drill scripts, because an untested backup is not a backup.
 
-[Unreleased]: https://github.com/montytorr/cairn/compare/v0.26.2...HEAD
+[Unreleased]: https://github.com/montytorr/cairn/compare/v0.26.3...HEAD
+[0.26.3]: https://github.com/montytorr/cairn/compare/v0.26.2...v0.26.3
 [0.26.2]: https://github.com/montytorr/cairn/compare/v0.26.1...v0.26.2
 [0.26.1]: https://github.com/montytorr/cairn/compare/v0.26.0...v0.26.1
 [0.26.0]: https://github.com/montytorr/cairn/compare/v0.25.7...v0.26.0
