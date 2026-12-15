@@ -63,9 +63,18 @@ out under **Breaking** with what to do about it.
 - **The dream stays inside its plan.** A plan's stamp is a random token the server keeps with what
   the plan offered; an apply that names any other session, task or entry is refused, a night is
   claimed before anything is written, and Cairn OS's sessions and entries are not in the plan. A
-  promotion is accepted by a person only; an agent never retires a person's entry. Settling a
-  proposal holds a lock, so the daily cap holds when agents race. Own keys are matched by key id,
-  never the display label.
+  promotion is accepted by a person only; an agent never supersedes or archives a person's entry.
+  Settling a proposal runs in one transaction under a lock, so the daily cap holds when agents
+  race. Own keys are matched by key id, never the display label. A title that reads like a dream
+  date gets a `note-` prefix; an older entry under a day's slug keeps it, and the episode is
+  written beside it as `<slug>-episode`.
+- **What a session is handed** (context, file context, last session, `cairn search`) leaves out
+  proposals, archived and expired entries, episodes, Cairn OS's entries and Cairn OS's sessions;
+  a knowledge search hit says its kind and source. A link is removed by the key that added it, a
+  person, or the dream; a shared entry becomes someone's own only by its writer or an
+  administrator; `unlearn` is guarded like an edit. Entries and sessions that existing `cairn*`
+  keys wrote are marked `cairn-os` by `098`, which names the matching runtimes in its notices.
+  Agents can `forget` only entries their key wrote since 0.27; older ones they `unlearn`.
 - **Pages:** `/knowledge/proposals` to settle what the dream proposed, a kind filter and chips on
   `/knowledge`, and `/knowledge/graph?around=<slug|ref|anchor|URI>` for one thing's
   neighbourhood, laid out by a pure function.
@@ -78,7 +87,8 @@ new tables, the link mirror trigger (its backfill runs in `099`, apart from the 
 `lock_timeout = 3s`: on a timeout it rolls back, run it again. No existing row changes meaning;
 an operator has nothing to do beyond `npm run db:migrate`. **Down to 0.26:** run
 `scripts/memory-layer-rollback.sql` before starting 0.26 code (it parks proposals, episodes,
-preferences, Cairn OS's and scoped entries so 0.26 does not hand them out as global facts), and
+preferences, Cairn OS's, scoped and about-only entries so 0.26 does not hand them out as global
+facts), and
 `scripts/memory-layer-restore.sql` when back on 0.27; the schema stays. Scheduling the dream: `cairn setup --maintenance` or
 `node scripts/install-cron.mjs --only dream --install`.
 
