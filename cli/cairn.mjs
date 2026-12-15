@@ -1103,7 +1103,8 @@ const BORROWING =
  */
 const MUST_NOT_BORROW = new Set(['maintenance', 'erasure'])
 const IDENTITY_REFUSAL =
-  BORROWING && MUST_NOT_BORROW.has(AGENT)
+  // Cairn OS's own identities too: a coding agent never speaks as Cairn on another key.
+  BORROWING && (MUST_NOT_BORROW.has(AGENT) || /^cairn(-|$)/.test(AGENT))
     ? `cairn: CAIRN_AGENT=${AGENT} has no ${keyNameFor(AGENT)} in ${ENV_LABEL}, and this identity ` +
       `refuses to fall back to the default key, which belongs to another runtime. ` +
       `Add ${keyNameFor(AGENT)}=<a key named ${AGENT}> to ${ENV_LABEL}, or pair one with ` +
@@ -3407,7 +3408,9 @@ const withUrl = (task) => {
  * file (CAIRN-289), and is worded apart so it never reads as the first.
  */
 const factMark = (k) =>
-  k.stale ? 'stale' : k.unverified_days ? `unverified ${k.unverified_days}d` : ''
+  k.source ? 'from ' + k.source
+    : k.entryKind === 'episode' ? 'episode'
+      : k.stale ? 'stale' : k.unverified_days ? `unverified ${k.unverified_days}d` : ''
 
 // ---------------------------------------------------------------------------
 // commands
