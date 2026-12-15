@@ -25,11 +25,11 @@ export const RUNTIME_PATTERN = /^[a-z][a-z0-9-]{1,40}$/
  * Runtimes whose key is a grant, not just an identity. A `maintenance` key
  * releases any agent's claim across the workspace (reconcile.ts treats the
  * name itself as the permission, because only an administrator could mint
- * one). Pairing lets anyone mint keys for themself, so these stay
+ * one), and an `erasure` key erases every memory tied to a record (0.27.0). Pairing lets anyone mint keys for themself, so these stay
  * administrator-only here too — checked on approval and again at minting,
  * since a role can change in between.
  */
-export const PRIVILEGED_RUNTIMES: ReadonlySet<string> = new Set(['maintenance'])
+export const PRIVILEGED_RUNTIMES: ReadonlySet<string> = new Set(['maintenance', 'erasure'])
 
 export class ConnectError extends Error {
   constructor(

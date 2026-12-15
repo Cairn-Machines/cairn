@@ -160,6 +160,14 @@ describe('approveConnectRequest', () => {
     expect(mocks.query).toHaveBeenCalledTimes(1)
   })
 
+  it('refuses an erasure key to a member — it erases every memory tied to a record', async () => {
+    mocks.query.mockResolvedValueOnce({ rows: [{ ...pendingRow, runtimes: ['erasure'] }] })
+
+    await expect(
+      approveConnectRequest('BCDF-2345', { runtimes: ['erasure'], approvedBy: 'user-1', approverRole: 'member' }),
+    ).rejects.toMatchObject({ code: 'forbidden_runtime' })
+  })
+
   it('lets an administrator approve a maintenance key', async () => {
     mocks.query
       .mockResolvedValueOnce({ rows: [{ ...pendingRow, runtimes: ['maintenance'] }] })
