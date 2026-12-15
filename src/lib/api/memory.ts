@@ -3,7 +3,7 @@ import { createHash, createHmac } from 'node:crypto'
 import { pool, transaction } from '@/lib/db/client'
 import type { Actor } from './auth'
 import { recordActivity } from './activity'
-import { getKnowledge, peopleOf, updateKnowledge, type AboutTarget, type KnowledgeRow, type MemoryExtras } from './knowledge'
+import { getKnowledge, mayRescope, peopleOf, updateKnowledge, type AboutTarget, type KnowledgeRow, type MemoryExtras } from './knowledge'
 import {
   LINK_RELS,
   PERSONAL_ANCHOR_KINDS,
@@ -328,6 +328,10 @@ export const addLink = async (
   const people = await peopleOf(entry.id)
   const owner = personScopeProblem(actor, people)
   if (owner) throw new MemoryRefusal('forbidden', owner)
+  // An `about` scopes the entry to that thing and out of everyone's context: its writer's, or a person's, to add.
+  if (input.rel === 'about' && !mayRescope(actor, entry)) {
+    throw new MemoryRefusal('forbidden', 'Only the key that wrote it, or a person, ties an entry to what it is about; link it with relates instead.')
+  }
   // Any link to a person's, an organisation's or a lead's anchor, or to a record, is "about" it for the guard.
   const problem = memoryWordsProblem(`${entry.title}\n${entry.body}`, [target], people.length > 0)
   if (problem) throw new MemoryRefusal('validation_failed', problem)
@@ -363,18 +367,16 @@ export const removeLink = async (actor: Actor, slug: string, rel: LinkRel, to: s
   const target = await resolveTarget(to)
   const [key, value] = Object.entries(target.target)[0] as [string, string]
   const where = `knowledge_id = $1 and rel = $2 and ${TARGET_COLUMN[key]} = $3 and origin <> 'body'`
-  const { rows } = await pool().query<{ id: string; origin: string; actor_key_id: string | null }>(
-    `select id, origin, actor_key_id from knowledge_links where ${where}`, [entry.id, rel, value])
-  if (rows.length === 0) return false
-  const mayRemove = (link: (typeof rows)[number]) =>
-    actor.actorType === 'human' ||
-    (Boolean(actor.keyId) && link.actor_key_id === actor.keyId) ||
-    (actor.agentName === 'maintenance' && link.origin === 'dream')
-  if (!rows.every(mayRemove)) {
-    throw new MemoryRefusal('forbidden', 'An agent removes only the links its own key added; a person removes any other.')
-  }
-  const result = await pool().query(`delete from knowledge_links where ${where}`, [entry.id, rel, value])
-  return (result.rowCount ?? 0) > 0
+  // Checked and removed in one statement: a link another key adds meanwhile is never swept along.
+  const removed = await pool().query(
+    `delete from knowledge_links
+      where ${where}
+        and ($4::boolean or (actor_key_id is not null and actor_key_id = $5::uuid) or ($6::boolean and origin = 'dream'))`,
+    [entry.id, rel, value, actor.actorType === 'human', actor.keyId ?? null, actor.agentName === 'maintenance'])
+  if ((removed.rowCount ?? 0) > 0) return true
+  const left = await pool().query(`select 1 from knowledge_links where ${where} limit 1`, [entry.id, rel, value])
+  if (left.rowCount) throw new MemoryRefusal('forbidden', 'An agent removes only the links its own key added; a person removes any other.')
+  return false
 }
 
 // --- erasure ------------------------------------------------------------------
@@ -731,8 +733,12 @@ export const settleProposal = async (
     const held = await client.query('select 1 from memory_proposals where id = $1 and decision is null for update', [found.id])
     if (!held.rowCount) throw new MemoryRefusal('conflict', 'That proposal was settled in the meantime.')
     const { rows } = await client.query<{ n: number }>(
-      `select count(*)::int as n from memory_proposals
-        where decided_by_type = 'agent' and decision in ('accepted', 'rejected') and decided_at > now() - interval '1 day'`)
+      `select (select count(*) from memory_proposals
+                where decided_by_type = 'agent' and decision in ('accepted', 'rejected') and decided_at > now() - interval '1 day')
+             -- A rejected promotion is erased with its proposal; its event is what is left to count.
+             + (select count(*) from task_activity_events
+                where event = 'knowledge_rejected' and actor_type = 'agent' and data->>'op' = 'promote'
+                  and created_at > now() - interval '1 day')::int as n`)
     const problem = settleProblem(actor, found, rows[0]?.n ?? 0, decision)
     if (problem) throw new MemoryRefusal('forbidden', problem)
     const effect = await settleEffect(client, actor, found, decision, options)
@@ -743,7 +749,15 @@ export const settleProposal = async (
     )
     return { proposal: found, effect }
   })
-  if (decision === 'accepted' || proposal.op !== 'promote') {
+  if (decision === 'rejected' && proposal.op === 'promote') {
+    // The entry and its proposal are erased: who rejected it stays, keyed by a mark, never by its words.
+    await recordActivity([{
+      actor_type: actor.actorType,
+      actor_id: actor.actorId,
+      event: 'knowledge_rejected',
+      data: { op: 'promote', mark: erasedMark(proposal.slug, await erasureSalt()), ...(actor.keyId ? { key: actor.keyId } : {}) },
+    }], actor.userId, actor.host)
+  } else {
     await recordActivity([{
       actor_type: actor.actorType,
       actor_id: actor.actorId,

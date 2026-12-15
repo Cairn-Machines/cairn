@@ -585,3 +585,43 @@ describe('the second review', () => {
     }
   })
 })
+
+describe('the third review', () => {
+  it("keeps re-scoping to the entry's writer or a person: no agent narrows a shared fact or another runtime's lesson", async () => {
+    await remember(claude, s('shared-rule'), 'Every release gets a changelog entry', '', { kind: 'fact' })
+    await expect(updateKnowledge(codex, s('shared-rule'), {}, { agents: ['codex'] })).rejects.toThrow(/narrows who an entry is for/)
+    await expect(updateKnowledge(codex, s('shared-rule'), {}, { about: [] })).rejects.toThrow(/narrows who an entry is for/)
+    await expect(addLink(codex, s('shared-rule'), { rel: 'about', to: s('pool-tenant') })).rejects.toThrow(/ties an entry to what it is about/)
+    expect((await addLink(codex, s('shared-rule'), { rel: 'relates', to: s('pool-tenant') })).added).toBe(true)
+    await remember(claude, s('claude-lesson'), 'Run the formatter before committing', '', { kind: 'lesson', agents: ['self'] })
+    await expect(updateKnowledge(codex, s('claude-lesson'), {}, { agents: ['codex'] })).rejects.toThrow(/narrows who an entry is for/)
+    await updateKnowledge(person, s('shared-rule'), {}, { agents: ['codex'] })
+    expect((await addLink(claude, s('shared-rule'), { rel: 'about', to: s('pool-tenant') })).added).toBe(true)
+  })
+
+  it('removes only what the caller may remove, in one statement', async () => {
+    await addLink(claude, s('pool-tenant'), { rel: 'supports', to: s('export-global') })
+    await expect(removeLink(codex, s('pool-tenant'), 'supports', s('export-global'))).rejects.toThrow(/its own key added/)
+    expect((await linksOf(s('pool-tenant')))?.links.some((l) => l.rel === 'supports' && l.target === s('export-global'))).toBe(true)
+    expect(await removeLink(claude, s('pool-tenant'), 'supports', s('export-global'))).toBe(true)
+    expect(await removeLink(claude, s('pool-tenant'), 'supports', s('export-global'))).toBe(false)
+  })
+
+  it('records who rejected a promotion, as a mark, and counts it toward the cap', async () => {
+    const learnedIn = await sessionOn('2026-01-04', 'Tag images by commit')
+    const plan = await planOffering('2026-01-04', {})
+    await dreamApply(maintenance, {
+      day: '2026-01-04', stamp: plan.stamp, episodes: [], links: [],
+      proposals: [{ op: 'promote', title: s('Tag images by commit'), kind: 'lesson', project: KEY, session: learnedIn }],
+    })
+    const before = await pool().query(`select count(*)::int as n from task_activity_events where event = 'knowledge_rejected' and data->>'op' = 'promote'`)
+    await settleProposal(codex, s('tag-images-by-commit'), 'rejected')
+    const logged = await pool().query(
+      `select actor_id, data from task_activity_events where event = 'knowledge_rejected' and data->>'op' = 'promote' order by created_at desc limit 1`)
+    expect(logged.rows[0].actor_id).toBe(codex.actorId)
+    expect(logged.rows[0].data).toEqual({ op: 'promote', mark: expect.stringMatching(/^[0-9a-f]{16}$/), key: codex.keyId })
+    expect(JSON.stringify(logged.rows[0].data)).not.toContain('tag-images')
+    const after = await pool().query(`select count(*)::int as n from task_activity_events where event = 'knowledge_rejected' and data->>'op' = 'promote'`)
+    expect(after.rows[0].n).toBe(before.rows[0].n + 1)
+  })
+})

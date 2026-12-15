@@ -528,6 +528,10 @@ export const guardPersonScope = async (actor: Actor, knowledgeId: string, client
   if (problem) throw new MemoryRefusal('forbidden', problem)
 }
 
+/** Narrowing an entry's scope (its runtime, what it is about): its own key, or a person. */
+export const mayRescope = (actor: Pick<Actor, 'actorType' | 'keyId'>, entry: Pick<KnowledgeRow, 'author_key_id'>): boolean =>
+  actor.actorType === 'human' || (Boolean(actor.keyId) && entry.author_key_id === actor.keyId)
+
 const mayClaim = (actor: Actor, entry: KnowledgeRow): boolean =>
   (actor.actorType === 'human' && actor.role === 'admin') ||
   (Boolean(actor.keyId) && entry.author_key_id === actor.keyId) ||
@@ -774,6 +778,10 @@ export const updateKnowledge = async (
   // Claiming a shared entry as one's own takes it from everyone else's context and edits: its writer's, or an administrator's, to do.
   if (people.length === 0 && (extras.people?.length ?? 0) > 0 && !mayClaim(actor, existing)) {
     throw new MemoryRefusal('forbidden', 'Only its writer or an administrator makes a shared entry someone\'s own; write your own with --person me.')
+  }
+  // Re-scoping to one runtime or to what it is about takes an entry out of everyone else's context: its writer's, or a person's, to do.
+  if ((extras.agents !== undefined || extras.about !== undefined) && !mayRescope(actor, existing)) {
+    throw new MemoryRefusal('forbidden', 'Only the key that wrote it, or a person, narrows who an entry is for (--agent, --about); add your own entry instead.')
   }
   // An episode is the dream's words: it never becomes a fact that is injected, and nothing becomes one.
   if (extras.kind !== undefined && (extras.kind === 'episode') !== (existing.kind === 'episode')) {

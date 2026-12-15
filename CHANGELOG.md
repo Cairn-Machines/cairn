@@ -68,11 +68,14 @@ out under **Breaking** with what to do about it.
   race. Own keys are matched by key id, never the display label. A title that reads like a dream
   date gets a `note-` prefix; an older entry under a day's slug keeps it, and the episode is
   written beside it as `<slug>-episode`.
-- **What a session is handed** (context, file context, last session, `cairn search`) leaves out
+- **What a session is handed** (context, file context, last session, task recall as `cairn claim`
+  and `cairn recall <ref>` read it, `cairn search`) leaves out
   proposals, archived and expired entries, episodes, Cairn OS's entries and Cairn OS's sessions;
   a knowledge search hit says its kind and source. A link is removed by the key that added it, a
   person, or the dream; a shared entry becomes someone's own only by its writer or an
-  administrator; `unlearn` is guarded like an edit. Entries and sessions that existing `cairn*`
+  administrator; `unlearn` is guarded like an edit. Only an entry's own key or a person narrows it
+  to one runtime or ties it `about` something. Rejecting a promotion erases it and logs who did, as a
+  mark. Entries and sessions that existing `cairn*`
   keys wrote are marked `cairn-os` by `098`, which names the matching runtimes in its notices.
   Agents can `forget` only entries their key wrote since 0.27; older ones they `unlearn`.
 - **Pages:** `/knowledge/proposals` to settle what the dream proposed, a kind filter and chips on
@@ -84,8 +87,9 @@ out under **Breaking** with what to do about it.
 `094`–`099`: new columns with defaults and NOT VALID checks (validated by `095` and `099`),
 new tables, the link mirror trigger (its backfill runs in `099`, apart from the trigger's DDL),
 `memory_candidates`, `knowledge_erase`, the key flag and the source guard (`098`). Each sets
-`lock_timeout = 3s`: on a timeout it rolls back, run it again. No existing row changes meaning;
-an operator has nothing to do beyond `npm run db:migrate`. **Down to 0.26:** run
+`lock_timeout = 3s`: on a timeout it rolls back, run it again. Existing rows keep their meaning, except those
+written by `cairn` or `cairn-<x>` keys, which `098` marks `cairn-os` (never injected again; the
+migrate log names them); an operator has nothing to do beyond `npm run db:migrate`. **Down to 0.26:** run
 `scripts/memory-layer-rollback.sql` before starting 0.26 code (it parks proposals, episodes,
 preferences, Cairn OS's, scoped and about-only entries so 0.26 does not hand them out as global
 facts), and

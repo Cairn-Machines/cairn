@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { AGENT_ACCEPT_CAP, anchorKeyFor, anchorProblem, erasedMark, mayForget, mayForgetAbout, memoryWordsProblem, settleProblem, type ResolvedTarget } from './memory'
 import { memorySourceOf, personScopeProblem, reservedSlugProblem } from './memory-access'
+import { mayRescope } from './knowledge'
 import type { Actor } from './auth'
 
 const agent = (over: Partial<Actor> = {}): Actor => ({
@@ -160,5 +161,14 @@ describe('who may write where', () => {
     expect(reservedSlugProblem(person, 'month-2026-12')).toContain("the dream's")
     expect(reservedSlugProblem(agent({ agentName: 'maintenance' }), 'day-2026-12-16-cos')).toBeNull()
     expect(reservedSlugProblem(agent(), 'day-one-notes')).toBeNull()
+  })
+})
+
+describe('who narrows an entry (third review)', () => {
+  it('is its own key or a person', () => {
+    expect(mayRescope({ actorType: 'agent', keyId: 'k1' }, { author_key_id: 'k1' })).toBe(true)
+    expect(mayRescope({ actorType: 'agent', keyId: 'k2' }, { author_key_id: 'k1' })).toBe(false)
+    expect(mayRescope({ actorType: 'agent', keyId: undefined }, { author_key_id: null })).toBe(false)
+    expect(mayRescope({ actorType: 'human', keyId: undefined }, { author_key_id: 'k1' })).toBe(true)
   })
 })
