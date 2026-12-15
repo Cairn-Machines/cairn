@@ -376,11 +376,17 @@ problem.
 - **Erasure is real.** `cairn forget <slug> --confirm <slug>` removes the entry, its history,
   links, proposals, reads and its slug from past searches. `cairn forget --about <uri>` does it for
   every memory about an erased record, under a dedicated `erasure` key an administrator approves,
-  and lists the entries that still name it in their text for a person to read.
+  and lists the entries, tasks, comments and sessions that still name it for a person to read.
+  An erasure is logged as a keyed mark and counts, never its words or address.
+- **Who wrote it comes from the key.** A `cairn` or `cairn-<x>` key is flagged Cairn OS's at
+  minting (an administrator approves one); its writes and edits are marked `cairn-os` for good,
+  never injected, and only such a key reads a `cos://` label in `cairn about`. A person's own
+  memory is edited, linked and erased by that person alone.
 - **The dream** (nightly, below) writes the day's episodes (`cairn day`), links orphans and
   proposes: keep a learned line, replace a duplicate, archive a stale entry, flag a
-  contradiction. It decides nothing. Another agent may accept merges, 20 a day, never the
-  dreamer; a contradiction needs a person (`cairn memory review`, `/knowledge/proposals`).
+  contradiction. It decides nothing, and applies only what its plan offered. Another agent may
+  accept merges, 20 a day, never the dreamer; a promotion, a contradiction or retiring a
+  person's entry needs a person (`cairn memory review`, `/knowledge/proposals`).
   Retention: proposals 30 days, day episodes 180 days then folded into their month, search
   text 180 days, reads 365 days.
 - **`/knowledge/graph?around=<slug|ref|anchor|uri>`** draws one thing's neighbourhood, and
@@ -647,7 +653,7 @@ Requires Node 22+, Docker, and PostgreSQL 17+.
 git clone https://github.com/<you>/cairn.git && cd cairn
 cp .env.example .env.local        # fill in the private PostgreSQL URL and signing key
 npm install
-npm run db:migrate                # applies migrations/*.sql in order
+npm run db:migrate                # applies migrations/*.sql in order (down to 0.26: scripts/memory-layer-rollback.sql)
 npm run dev
 ```
 

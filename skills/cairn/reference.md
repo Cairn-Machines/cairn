@@ -140,7 +140,7 @@ cairn graph <slug|ref|anchor|uri> --depth 2
   personal data (e-mail, phone, IBAN, address) on anything about a person, an organisation or a
   lead. Keep what you learned *working with* the record.
 - **Whose:** `--person me` (your own human's, written only by their key; the briefing shows it to
-  them alone), `--agent self`. Another system's key writes with `--source` and is never injected.
+  them alone), `--agent self`. A Cairn OS key's writes are marked so by the server and never injected.
 - **Anchors:** `cairn anchor add <uri|key> --kind person|organisation|lead|project|system`; a person
   by reference only, with no name.
 - **Recall order:** about-match, project, anchor, person or agent, instance; then kind, recency

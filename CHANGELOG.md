@@ -25,7 +25,8 @@ out under **Breaking** with what to do about it.
   `[[slug]]` references and bare task refs in a body are mirrored into it by trigger, outside code.
 - **Person and agent scopes.** `--person me` is your own preference, written only by your own key;
   `--agent self` is this runtime's lesson. `cairn context` hands a session only its own person's
-  preferences, and never an entry another system (source `cairn-os`) wrote.
+  preferences while they wrote it last, and never an entry Cairn OS wrote or edited (source
+  `cairn-os`). Nobody else edits, links or erases a person's own memory.
 - **`cairn recall "<query>"`** (and `GET /api/v1/memory/recall`, MCP `cairn_recall_memory`): full
   text with the two arms, times scope (about 1.3, project 1.0, anchor 0.85, person or agent 0.8,
   instance 0.6), kind weight, recency (lessons halve in 120 days, facts in 365; decisions,
@@ -37,10 +38,11 @@ out under **Breaking** with what to do about it.
   `cairn_forget` and `cairn_graph`. `learn` works as before.
 - **Real erasure.** `cairn forget <slug> --confirm <slug>` (`DELETE /knowledge/{slug}?purge=1`)
   removes the entry with its revisions, links, proposals, reads and its slug from every search's
-  returned list, logged without its words. `cairn forget --about <uri> --confirm <uri>` does it for
+  returned list, the searches whose words named it and every event keyed by it, logged as a
+  keyed mark (HMAC with a per-instance salt) and nothing else. `cairn forget --about <uri> --confirm <uri>` does it for
   every memory about an erased record and its anchor, under a dedicated `erasure` key only (an
-  administrator approves it, like `maintenance`), and lists entries that still name the record in
-  their text for a person to read.
+  administrator approves it, like `maintenance`), removes the anchor's creation and link events,
+  and lists the entries, tasks, comments and sessions that still name the record for a person to read.
 - **The dream** (`cairn dream`, a nightly job at 03:30 under the maintenance key): the day's
   episodes per project, links for orphans, and proposals (promote a learned line, supersede a
   duplicate, archive a stale entry, flag a contradiction), within nightly caps. It merges and
@@ -52,16 +54,32 @@ out under **Breaking** with what to do about it.
   states, tender deadlines, lead stages, who presides, member lists) on anything about a
   `cos://` or `quarry://` record, are refused with where the data belongs. A person is anchored
   by reference only, with no name.
+- **The source comes from the key.** A key minted for a `cairn` or `cairn-<x>` runtime is
+  flagged `cairn-os` (`api_keys.memory_source`; an administrator approves such a key, as for
+  `maintenance`). Its writes and edits mark the entry `cairn-os`, and the database refuses to
+  change a source once set. No request field sets it. Cairn OS writes only about its own records or
+  a project. `cairn about` reads a `cos://` or `quarry://` label only under such a key; any
+  other key sees the bare URI.
+- **The dream stays inside its plan.** A plan's stamp is a random token the server keeps with what
+  the plan offered; an apply that names any other session, task or entry is refused, a night is
+  claimed before anything is written, and Cairn OS's sessions and entries are not in the plan. A
+  promotion is accepted by a person only; an agent never retires a person's entry. Settling a
+  proposal holds a lock, so the daily cap holds when agents race. Own keys are matched by key id,
+  never the display label.
 - **Pages:** `/knowledge/proposals` to settle what the dream proposed, a kind filter and chips on
   `/knowledge`, and `/knowledge/graph?around=<slug|ref|anchor|URI>` for one thing's
   neighbourhood, laid out by a pure function.
 
 ### Migrations
 
-`094`–`097`: new columns with defaults and NOT VALID checks (validated by `095`), four new
-tables, the link mirror trigger with a one-off backfill of existing bodies, `memory_candidates`
-and `knowledge_erase`. No existing row changes meaning; an operator has nothing to do beyond
-`npm run db:migrate`. Scheduling the dream: `cairn setup --maintenance` or
+`094`–`099`: new columns with defaults and NOT VALID checks (validated by `095` and `099`),
+new tables, the link mirror trigger (its backfill runs in `099`, apart from the trigger's DDL),
+`memory_candidates`, `knowledge_erase`, the key flag and the source guard (`098`). Each sets
+`lock_timeout = 3s`: on a timeout it rolls back, run it again. No existing row changes meaning;
+an operator has nothing to do beyond `npm run db:migrate`. **Down to 0.26:** run
+`scripts/memory-layer-rollback.sql` before starting 0.26 code (it parks proposals, episodes,
+preferences, Cairn OS's and scoped entries so 0.26 does not hand them out as global facts), and
+`scripts/memory-layer-restore.sql` when back on 0.27; the schema stays. Scheduling the dream: `cairn setup --maintenance` or
 `node scripts/install-cron.mjs --only dream --install`.
 
 ## [0.26.3] — 2026-12-11
