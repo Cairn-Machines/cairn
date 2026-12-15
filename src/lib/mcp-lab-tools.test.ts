@@ -112,3 +112,22 @@ describe.skipIf(!sdk)('the Lab tools of the MCP server', () => {
     s.close()
   })
 })
+
+describe.skipIf(!sdk)('the memory tools of the MCP server (0.27.0)', () => {
+  it('builds the argv the CLI parses', async () => {
+    const s = await session()
+    expect(await s.tool('cairn_remember', { claim: 'Runs headless', kind: 'preference', person: 'me' })).toEqual([
+      'remember', 'Runs headless', '--kind', 'preference', '--person', 'me',
+    ])
+    expect(await s.tool('cairn_remember', { claim: 'CSV dialect', about: ['cos://cairn/client/7', 'CAI-4'] })).toEqual([
+      'remember', 'CSV dialect', '--about', 'cos://cairn/client/7,CAI-4',
+    ])
+    expect(await s.tool('cairn_recall_memory', { query: 'pool cap', about: 'cos://cairn/lead/1', budget: 800 })).toEqual([
+      'recall', 'pool cap', '--about', 'cos://cairn/lead/1', '--budget', '800',
+    ])
+    expect(await s.tool('cairn_about', { target: 'cos://cairn/lead/1' })).toEqual(['about', 'cos://cairn/lead/1'])
+    expect(await s.tool('cairn_forget', { slug: 'pool-cap' })).toEqual(['forget', 'pool-cap', '--confirm', 'pool-cap'])
+    expect(await s.tool('cairn_graph', { around: 'pool-cap', depth: 2 })).toEqual(['graph', 'pool-cap', '--depth', '2'])
+    s.close()
+  })
+})
