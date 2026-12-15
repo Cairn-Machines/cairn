@@ -49,14 +49,20 @@ export const capProblems = (ops: DreamOps, activeCount: number): string[] => {
   return problems
 }
 
-/** A plan's stamp: the day it plans and when it was drawn. */
-export const dreamStamp = (day: string, at: number): string => `${day}.${at}`
+/**
+ * A plan's stamp: the day it plans, when it was drawn, and a random token the
+ * server keeps with what the plan allowed (memory_dream_plans, 098). A stamp
+ * is only good if the server holds it.
+ */
+export const dreamStamp = (day: string, at: number, nonce: string): string => `${day}.${at}.${nonce}`
+
+const NONCE = /^[0-9a-f]{32}$/
 
 export const stampProblem = (stamp: string, day: string, now: number): string | null => {
-  const [stampDay, at] = stamp.split('.')
+  const [stampDay, at, nonce] = stamp.split('.')
   if (stampDay !== day) return `This plan was drawn for ${stampDay ?? '?'}, not ${day}.`
   const drawn = Number(at)
-  if (!Number.isFinite(drawn) || drawn > now + 60_000) return 'This stamp was not drawn by the server.'
+  if (!Number.isFinite(drawn) || drawn > now + 60_000 || !NONCE.test(nonce ?? '')) return 'This stamp was not drawn by the server.'
   if (now - drawn > PLAN_TTL_HOURS * 3_600_000) return `This plan is older than ${PLAN_TTL_HOURS} hours: draw it again.`
   return null
 }
@@ -85,4 +91,46 @@ export const learnedLines = (learned: string | null | undefined): string[] =>
 export const monthOf = (episodeSlugValue: string): { month: string; suffix: string } | null => {
   const m = /^day-(\d{4}-\d{2})-\d{2}(?:-(.+))?$/.exec(episodeSlugValue)
   return m ? { month: m[1]!, suffix: m[2] ?? '' } : null
+}
+
+/** How many sessions and tasks one episode may cite. */
+export const EPISODE_LINKS_CAP = 40
+
+/** What a plan handed out, and so all its apply may touch. */
+export type DreamAllowed = { sessions: string[]; tasks: string[]; slugs: string[] }
+
+type PlannedOps = {
+  episodes: { sessions: string[]; tasks: string[] }[]
+  links: { slug: string; to: string }[]
+  proposals: { op: string; slug?: string; other?: string; session?: string }[]
+}
+
+/**
+ * Everything an apply names that its plan did not offer. The model works from
+ * the plan, so anything outside it came from somewhere else: a prompt in a
+ * session's text steering the dream at entries it was never shown.
+ */
+export const outsidePlan = (ops: PlannedOps, allowed: DreamAllowed): string[] => {
+  const sessions = new Set(allowed.sessions)
+  const tasks = new Set(allowed.tasks.map((t) => t.toUpperCase()))
+  const slugs = new Set(allowed.slugs)
+  const out: string[] = []
+  ops.episodes.forEach((e, i) => {
+    if (e.sessions.length + e.tasks.length > EPISODE_LINKS_CAP) out.push(`episode ${i + 1} cites over ${EPISODE_LINKS_CAP} sessions and tasks`)
+    for (const s of e.sessions) if (!sessions.has(s)) out.push(`session ${s}`)
+    for (const t of e.tasks) if (!tasks.has(t.toUpperCase())) out.push(`task ${t}`)
+  })
+  for (const l of ops.links) {
+    if (!slugs.has(l.slug)) out.push(`entry ${l.slug}`)
+    if (!slugs.has(l.to) && !tasks.has(l.to.toUpperCase())) out.push(`link target ${l.to}`)
+  }
+  for (const p of ops.proposals) {
+    if (p.op === 'promote') {
+      if (!p.session || !sessions.has(p.session)) out.push(`a promotion without a planned session (${p.session ?? 'none'})`)
+      continue
+    }
+    if (p.slug && !slugs.has(p.slug)) out.push(`entry ${p.slug}`)
+    if (p.other && !slugs.has(p.other)) out.push(`entry ${p.other}`)
+  }
+  return [...new Set(out)]
 }

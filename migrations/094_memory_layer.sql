@@ -19,6 +19,10 @@
 -- added NOT VALID here and validated in 095, in their own transaction.
 -- ===========================================================================
 
+-- Fail fast rather than queue behind a long read with every later query queued
+-- behind this one: on a timeout the migration rolls back; run it again.
+set local lock_timeout = '3s';
+
 alter table knowledge add column if not exists kind text not null default 'fact';
 alter table knowledge add column if not exists state text not null default 'active';
 alter table knowledge add column if not exists source text;

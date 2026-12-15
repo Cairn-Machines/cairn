@@ -473,7 +473,9 @@ const ownPreferences = async (userId: string): Promise<ContextPayload['preferenc
     `select k.slug, k.title from knowledge k
        join knowledge_people kp on kp.knowledge_id = k.id and kp.user_id = $1
       where k.kind = 'preference' and k.state = 'active' and k.superseded_by is null
-        and (k.source is null or k.source <> 'cairn-os')
+        and k.source is null
+        -- Theirs while they wrote it last: another user's edit stops it being injected.
+        and k.last_writer_user_id = $1
         and (k.expires_at is null or k.expires_at > now())
       order by k.updated_at desc limit $2`,
     [userId, PREFERENCES_SHOWN],

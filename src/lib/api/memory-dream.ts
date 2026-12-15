@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import { z } from 'zod'
 import { pool, transaction } from '@/lib/db/client'
 import type { Actor } from './auth'
@@ -23,7 +24,10 @@ import {
   episodeSlug,
   learnedLines,
   monthOf,
+  outsidePlan,
+  PLAN_TTL_HOURS,
   stampProblem,
+  type DreamAllowed,
 } from '@/lib/memory-dream'
 
 /**
@@ -39,10 +43,12 @@ const precise = async (text: string, states: string[], exclude: string[] = [], l
   const terms = distinctiveTerms(text)
   if (terms.length === 0) return []
   const { rows } = await pool().query(
-    'select slug, title, rank, matched from memory_candidates($1, null, $2, null, $3)',
-    [terms, states, limit + exclude.length],
+    'select slug, title, rank, matched, source from memory_candidates($1, null, $2, null, $3)',
+    [terms, states, limit + exclude.length + 5],
   )
   return rows
+    // Cairn OS's entries are outside text: the dream neither merges nor links them (B3).
+    .filter((r) => r.source === null)
     .filter((r) => !exclude.includes(r.slug) && Number(r.matched) >= Math.min(terms.length, 2) && Number(r.matched) * 2 >= terms.length)
     .slice(0, limit)
     .map((r) => ({ slug: r.slug as string, title: r.title as string, matched: Number(r.matched), terms: terms.length }))
@@ -56,7 +62,7 @@ export const dreamPlan = async (day: string, now = Date.now()) => {
     pool().query(
       `select s.id, s.external_id, p.key as project, s.request, s.completed, s.learned
          from sessions s left join projects p on p.id = s.project_id
-        where coalesce(s.ended_at, s.updated_at) >= $1 and coalesce(s.ended_at, s.updated_at) < $2
+        where coalesce(s.ended_at, s.updated_at) >= $1 and coalesce(s.ended_at, s.updated_at) < $2 and s.memory_source is null
         order by coalesce(s.ended_at, s.updated_at) limit 200`, [start, end]),
     pool().query(
       `select p.key || '-' || t.number as ref, p.key as project, t.title, left(coalesce(t.resolution, ''), 400) as resolution, t.resolution_kind
@@ -66,7 +72,7 @@ export const dreamPlan = async (day: string, now = Date.now()) => {
       `select k.slug, k.title, k.kind,
               coalesce(array(select pr.key from knowledge_projects kp join projects pr on pr.id = kp.project_id where kp.knowledge_id = k.id), '{}') as projects
          from knowledge k
-        where k.created_at >= $1 and k.created_at < $2 and k.kind <> 'episode' and k.state = 'active'
+        where k.created_at >= $1 and k.created_at < $2 and k.kind <> 'episode' and k.state = 'active' and k.source is null
         order by k.created_at limit 200`, [start, end]),
     pool().query<{ n: number }>(`select count(*)::int as n from knowledge where state = 'active' and kind <> 'episode'`),
     pool().query('select 1 from memory_dreams where day = $1', [day]),
@@ -94,7 +100,7 @@ export const dreamPlan = async (day: string, now = Date.now()) => {
 
   const orphanRows = await pool().query(
     `select k.slug, k.title from knowledge k
-      where k.state = 'active' and k.kind <> 'episode' and k.superseded_by is null
+      where k.state = 'active' and k.kind <> 'episode' and k.superseded_by is null and k.source is null
         and not exists (select 1 from knowledge_links l where l.knowledge_id = k.id)
         and not exists (select 1 from knowledge_links l where l.target_knowledge_id = k.id)
       order by k.created_at desc limit $1`, [NIGHT_CAPS.links])
@@ -108,7 +114,7 @@ export const dreamPlan = async (day: string, now = Date.now()) => {
   const stale = await pool().query(
     `select k.slug, k.title, coalesce(k.verified_at, k.created_at) as since, rs.last_recalled_at
        from knowledge k left join knowledge_recall_state rs on rs.knowledge_id = k.id
-      where k.state = 'active' and k.kind in ('fact', 'lesson') and k.superseded_by is null
+      where k.state = 'active' and k.kind in ('fact', 'lesson') and k.superseded_by is null and k.source is null
         and coalesce(k.verified_at, k.created_at) < now() - make_interval(days => $1)
         and (rs.last_recalled_at is null or rs.last_recalled_at < now() - make_interval(days => $2))
         and k.created_at < now() - make_interval(days => $2)
@@ -116,9 +122,25 @@ export const dreamPlan = async (day: string, now = Date.now()) => {
       order by coalesce(rs.last_recalled_at, k.created_at) limit $3`,
     [STALE_UNVERIFIED_DAYS, STALE_UNRECALLED_DAYS, archiveCap(activeCount)])
 
+  const stamp = dreamStamp(day, now, randomBytes(16).toString('hex'))
+  const allowed: DreamAllowed = {
+    sessions: sessions.rows.map((s) => s.id as string),
+    tasks: resolved.rows.map((t) => t.ref as string),
+    slugs: [...new Set([
+      ...written.rows.map((k) => k.slug as string),
+      ...lines.flatMap((l) => (l.covered ? [l.covered] : [])),
+      ...duplicates.flatMap((d) => [d.slug, d.other]),
+      ...orphans.flatMap((o) => [o.slug, ...o.candidates.map((c) => c.slug)]),
+      ...stale.rows.map((r) => r.slug as string),
+    ])],
+  }
+  await pool().query(
+    `delete from memory_dream_plans where created_at < now() - make_interval(hours => $1)`, [PLAN_TTL_HOURS])
+  await pool().query('insert into memory_dream_plans (stamp, day, allowed) values ($1, $2, $3)', [stamp, day, JSON.stringify(allowed)])
+
   return {
     day,
-    stamp: dreamStamp(day, now),
+    stamp,
     alreadyDreamed: (already.rowCount ?? 0) > 0,
     activeCount,
     caps: { ...NIGHT_CAPS, archive: archiveCap(activeCount) },
@@ -182,10 +204,19 @@ const dreamLink = async (knowledgeId: string, column: string, value: string, rel
      values ($1, $2, $3, 'dream', $4, $5) on conflict do nothing`,
     [knowledgeId, rel, value, actor.actorType, actor.actorId])
 
+/** A promotion carries its session's taint: built from a Cairn OS session, it is Cairn OS's. */
+const sessionSource = async (raw: string | undefined): Promise<{ source?: string }> => {
+  if (!raw) return {}
+  const { rows } = await pool().query<{ memory_source: string | null }>(
+    'select memory_source from sessions where id::text = $1 or external_id = $1 order by created_at limit 1', [raw])
+  return rows[0]?.memory_source ? { source: rows[0].memory_source } : {}
+}
+
 const cleanText = (text: string) => redactSecrets(withoutPersonalData(text)).text
 
 const writeEpisode = async (actor: Actor, slug: string, title: string, body: string, project: string | null) => {
   const existing = await getKnowledge('', slug)
+  if (existing && existing.kind !== 'episode') throw new Error(`"${slug}" is not an episode; it is left as it is`)
   if (existing) {
     await updateKnowledge(actor, slug, { body, title, reason: 'dream' })
     return existing.id
@@ -202,13 +233,34 @@ export const dreamApply = async (actor: Actor, input: DreamApply, now = Date.now
   }
   const stampIssue = stampProblem(input.stamp, input.day, now)
   if (stampIssue) throw new MemoryRefusal('validation_failed', stampIssue)
-  if ((await pool().query('select 1 from memory_dreams where day = $1', [input.day])).rowCount) {
-    throw new MemoryRefusal('conflict', `${input.day} was already dreamed; a night is applied once.`)
-  }
+  const plan = await pool().query<{ allowed: DreamAllowed }>(
+    'select allowed from memory_dream_plans where stamp = $1 and day = $2', [input.stamp, input.day])
+  if (!plan.rows[0]) throw new MemoryRefusal('validation_failed', 'This stamp was not drawn by the server.')
   const activeCount = (await pool().query<{ n: number }>(
     `select count(*)::int as n from knowledge where state = 'active' and kind <> 'episode'`)).rows[0]?.n ?? 0
   const caps = capProblems(input, activeCount)
   if (caps.length > 0) throw new MemoryRefusal('validation_failed', `Over the night's caps: ${caps.join('; ')}.`)
+  const outside = outsidePlan(input, plan.rows[0].allowed)
+  if (outside.length > 0) {
+    throw new MemoryRefusal('validation_failed', `Not in this night's plan: ${outside.slice(0, 10).join('; ')}.`)
+  }
+  // The night is claimed before anything is written, so two applies cannot
+  // both pass; a failure gives it back.
+  const claimed = await pool().query(
+    'insert into memory_dreams (day, stamp, actor_id) values ($1, $2, $3) on conflict (day) do nothing',
+    [input.day, input.stamp, actor.actorId])
+  if (!claimed.rowCount) throw new MemoryRefusal('conflict', `${input.day} was already dreamed; a night is applied once.`)
+  try {
+    return await applyNight(actor, input)
+  } catch (error) {
+    await pool().query('delete from memory_dreams where day = $1 and stamp = $2', [input.day, input.stamp])
+    throw error
+  } finally {
+    await pool().query('delete from memory_dream_plans where stamp = $1', [input.stamp])
+  }
+}
+
+const applyNight = async (actor: Actor, input: DreamApply) => {
 
   const skipped: string[] = []
   const done = { episodes: 0, links: 0, promote: 0, supersede: 0, archive: 0, contradiction: 0 }
@@ -256,14 +308,14 @@ export const dreamApply = async (actor: Actor, input: DreamApply, now = Date.now
         const row = await createKnowledge(actor, {
           slug: slugify(proposal.title), title: proposal.title, body: proposal.body ?? '', labels: [],
           projects: proposal.project ? [proposal.project.toUpperCase()] : [], entities: [],
-        }, { kind: proposal.kind ?? 'lesson', state: 'proposed' })
+        }, { kind: proposal.kind ?? 'lesson', state: 'proposed', ...(await sessionSource(proposal.session)) })
         if (proposal.session) {
           const sid = await sessionId(proposal.session)
           if (sid) await dreamLink(row!.id, 'target_session_id', sid, 'derived_from', actor)
         }
         await pool().query(
-          `insert into memory_proposals (op, knowledge_id, reason, proposed_by) values ('promote', $1, $2, $3)`,
-          [row!.id, proposal.reason ?? 'learned in a session, not yet known', actor.actorId])
+          `insert into memory_proposals (op, knowledge_id, reason, proposed_by, proposed_by_key_id) values ('promote', $1, $2, $3, $4)`,
+          [row!.id, proposal.reason ?? 'learned in a session, not yet known', actor.actorId, actor.keyId ?? null])
         done.promote += 1
         continue
       }
@@ -276,9 +328,9 @@ export const dreamApply = async (actor: Actor, input: DreamApply, now = Date.now
         otherId = other.id
       }
       const inserted = await pool().query(
-        `insert into memory_proposals (op, knowledge_id, other_id, reason, proposed_by)
-         values ($1, $2, $3, $4, $5) on conflict do nothing`,
-        [proposal.op, subject.id, otherId, proposal.reason ?? null, actor.actorId])
+        `insert into memory_proposals (op, knowledge_id, other_id, reason, proposed_by, proposed_by_key_id)
+         values ($1, $2, $3, $4, $5, $6) on conflict do nothing`,
+        [proposal.op, subject.id, otherId, proposal.reason ?? null, actor.actorId, actor.keyId ?? null])
       if (proposal.op === 'contradiction' && otherId) {
         await dreamLink(subject.id, 'target_knowledge_id', otherId, 'contradicts', actor)
       }
@@ -303,9 +355,7 @@ export const dreamApply = async (actor: Actor, input: DreamApply, now = Date.now
   await writeEpisode(actor, `dream-${input.day}`, `Dream journal ${input.day}`, clipEpisode(journal), null)
 
   const summary = { ...done, skipped: skipped.length, retention }
-  await pool().query(
-    'insert into memory_dreams (day, stamp, actor_id, summary) values ($1, $2, $3, $4)',
-    [input.day, input.stamp, actor.actorId, JSON.stringify(summary)])
+  await pool().query('update memory_dreams set summary = $2 where day = $1', [input.day, JSON.stringify(summary)])
   await recordActivity([{
     actor_type: actor.actorType,
     actor_id: actor.actorId,

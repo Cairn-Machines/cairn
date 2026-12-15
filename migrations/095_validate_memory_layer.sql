@@ -7,6 +7,10 @@
 -- run again.
 -- ===========================================================================
 
+-- Fail fast rather than queue behind a long read with every later query queued
+-- behind this one: on a timeout the migration rolls back; run it again.
+set local lock_timeout = '3s';
+
 alter table knowledge validate constraint knowledge_kind_check;
 alter table knowledge validate constraint knowledge_state_check;
 alter table knowledge validate constraint knowledge_source_shape;

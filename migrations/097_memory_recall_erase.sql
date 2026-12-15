@@ -15,6 +15,10 @@
 -- event.
 -- ===========================================================================
 
+-- Fail fast rather than queue behind a long read with every later query queued
+-- behind this one: on a timeout the migration rolls back; run it again.
+set local lock_timeout = '3s';
+
 create or replace function memory_candidates(
   p_terms  text[],
   p_kinds  text[],
@@ -80,23 +84,29 @@ language plpgsql
 set search_path = public
 as $$
 declare
-  v_slug text;
+  v_slug  text;
+  v_title text;
 begin
-  select slug into v_slug from knowledge where id = p_id for update;
+  select slug, title into v_slug, v_title from knowledge where id = p_id for update;
   if v_slug is null then return null; end if;
 
   delete from knowledge_revisions where knowledge_id = p_id;
   delete from knowledge_links where knowledge_id = p_id or target_knowledge_id = p_id;
   delete from memory_proposals where knowledge_id = p_id or other_id = p_id;
   delete from knowledge_reads where replace(lower(btrim(slug)), '_', '-') = v_slug;
+  -- A search whose words name the entry (its slug, or every word of its
+  -- title) is the entry's text too: the row goes, not only the slug.
+  delete from search_events
+   where position(v_slug in lower(coalesce(query, ''))) > 0
+      or (btrim(v_title) <> '' and numnode(plainto_tsquery('simple', v_title)) > 0
+          and to_tsvector('simple', coalesce(query, '')) @@ plainto_tsquery('simple', v_title));
   update search_events
      set returned_slugs = array_remove(returned_slugs, v_slug)
    where returned_slugs @> array[v_slug];
+  -- Every event keyed by it, on a task or not, whichever end of a link it was.
   delete from task_activity_events
-   where task_id is null
-     and event in ('knowledge_deleted', 'knowledge_linked', 'knowledge_proposed',
-                   'knowledge_accepted', 'knowledge_rejected')
-     and data->>'slug' = v_slug;
+   where event <> 'knowledge_forgotten'
+     and (data->>'slug' = v_slug or data->>'to' = v_slug or data->>'other' = v_slug);
   delete from knowledge where id = p_id;
   return v_slug;
 end;

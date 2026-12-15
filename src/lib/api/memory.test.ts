@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { AGENT_ACCEPT_CAP, anchorKeyFor, anchorProblem, mayForget, mayForgetAbout, memoryWordsProblem, settleProblem, sourceFor, type ResolvedTarget } from './memory'
+import { AGENT_ACCEPT_CAP, anchorKeyFor, anchorProblem, erasedMark, mayForget, mayForgetAbout, memoryWordsProblem, settleProblem, type ResolvedTarget } from './memory'
+import { memorySourceOf, personScopeProblem, reservedSlugProblem } from './memory-access'
 import type { Actor } from './auth'
 
 const agent = (over: Partial<Actor> = {}): Actor => ({
   userId: 'u1', actorType: 'agent', actorId: 'claude-code · Cal', userDisplayName: 'Cal', role: 'member',
-  rateKey: 'k', sessionId: null, agentName: 'claude-code', ...over,
+  rateKey: 'k', sessionId: null, agentName: 'claude-code', keyId: 'key-claude', ...over,
 })
 const person = agent({ actorType: 'human', actorId: 'Cal', agentName: undefined })
 
@@ -32,11 +33,33 @@ describe('what a memory may say', () => {
 })
 
 describe('who may erase', () => {
-  it('lets a person, the erasure key, or the writing agent forget one entry', () => {
-    expect(mayForget(person, 'someone else')).toBe(true)
-    expect(mayForget(agent({ agentName: 'erasure' }), 'someone else')).toBe(true)
-    expect(mayForget(agent(), 'claude-code · Cal')).toBe(true)
-    expect(mayForget(agent(), 'codex · Cal')).toBe(false)
+  it('lets a person, the erasure key, or the very key that wrote it forget one entry', () => {
+    const shared = { authorKeyId: 'key-other', people: [] }
+    expect(mayForget(person, shared)).toBe(true)
+    expect(mayForget(agent({ agentName: 'erasure', keyId: 'key-erasure' }), shared)).toBe(true)
+    expect(mayForget(agent(), { authorKeyId: 'key-claude', people: [] })).toBe(true)
+    expect(mayForget(agent(), shared)).toBe(false)
+  })
+
+  it('matches "its own key" on the key id, never the label a user can rename', () => {
+    // Another key whose display label was set to read like the writer's.
+    const lookalike = agent({ keyId: 'key-lookalike', actorId: 'claude-code · Cal' })
+    expect(mayForget(lookalike, { authorKeyId: 'key-claude', people: [] })).toBe(false)
+    expect(mayForget(agent({ keyId: undefined }), { authorKeyId: null, people: [] })).toBe(false)
+  })
+
+  it("leaves a person's own memory to that person (and the erasure key)", () => {
+    const theirs = { authorKeyId: 'key-claude', people: ['u2'] }
+    expect(mayForget(person, theirs)).toBe(false)
+    expect(mayForget(agent(), theirs)).toBe(false)
+    expect(mayForget({ ...person, userId: 'u2' }, theirs)).toBe(true)
+    expect(mayForget(agent({ agentName: 'erasure' }), theirs)).toBe(true)
+  })
+
+  it('logs an erasure as a keyed mark: stable for one salt, unrecoverable without it', () => {
+    expect(erasedMark('cos://cairn/lead/1', 'salt-a')).toBe(erasedMark('cos://cairn/lead/1', 'salt-a'))
+    expect(erasedMark('cos://cairn/lead/1', 'salt-a')).not.toBe(erasedMark('cos://cairn/lead/1', 'salt-b'))
+    expect(erasedMark('cos://cairn/lead/1', 'salt-a')).toMatch(/^[0-9a-f]{16}$/)
   })
 
   it('erases by record only under the erasure key or as an administrator (C8)', () => {
@@ -49,10 +72,11 @@ describe('who may erase', () => {
 })
 
 describe('who may settle a proposal (C5, N5)', () => {
-  const merge = { op: 'supersede' as const, proposedBy: 'maintenance · Cal' }
+  const merge = { op: 'supersede' as const, proposedByKeyId: 'key-maintenance', subjectByHuman: false }
 
   it('lets a person settle anything, contradictions included', () => {
-    expect(settleProblem(person, { op: 'contradiction', proposedBy: 'maintenance · Cal' }, 999)).toBeNull()
+    expect(settleProblem(person, { ...merge, op: 'contradiction' }, 999)).toBeNull()
+    expect(settleProblem(person, { ...merge, op: 'promote' }, 999)).toBeNull()
   })
 
   it('lets another agent accept a merge within the cap', () => {
@@ -60,13 +84,24 @@ describe('who may settle a proposal (C5, N5)', () => {
     expect(settleProblem(agent(), merge, AGENT_ACCEPT_CAP)).toContain('nightly cap')
   })
 
-  it('never lets the dreamer accept its own proposals', () => {
-    expect(settleProblem(agent({ agentName: 'maintenance', actorId: 'maintenance · Cal' }), merge, 0)).toContain('dreamer')
-    expect(settleProblem(agent({ actorId: 'maintenance · Cal' }), merge, 0)).toContain('dreamer')
+  it('never lets the dreamer accept its own proposals, matched by key id', () => {
+    expect(settleProblem(agent({ agentName: 'maintenance', keyId: 'key-maintenance' }), merge, 0)).toContain('dreamer')
+    expect(settleProblem(agent({ keyId: 'key-maintenance' }), merge, 0)).toContain('dreamer')
+    // A label that reads like the dreamer's is not its key.
+    expect(settleProblem(agent({ actorId: 'maintenance · Cal' }), merge, 0)).toBeNull()
   })
 
   it('leaves contradictions to a person', () => {
-    expect(settleProblem(agent(), { op: 'contradiction', proposedBy: 'maintenance · Cal' }, 0)).toContain("person's to settle")
+    expect(settleProblem(agent(), { ...merge, op: 'contradiction' }, 0)).toContain("person's to settle")
+  })
+
+  it('lets only a person accept a promotion built from session notes; an agent may reject one', () => {
+    expect(settleProblem(agent(), { ...merge, op: 'promote' }, 0)).toContain('a person accepts it')
+    expect(settleProblem(agent(), { ...merge, op: 'promote' }, 0, 'rejected')).toBeNull()
+  })
+
+  it("refuses an agent's merge that would retire a person's entry", () => {
+    expect(settleProblem(agent(), { ...merge, subjectByHuman: true }, 0)).toContain('written by a person')
   })
 })
 
@@ -90,10 +125,29 @@ describe('anchors (C3)', () => {
   })
 })
 
-describe('the source of a write (C7)', () => {
-  it("marks Cairn OS's key as cairn-os whatever it says", () => {
-    expect(sourceFor(agent({ agentName: 'cairn' }), undefined)).toBe('cairn-os')
-    expect(sourceFor(agent(), 'cairn-os')).toBe('cairn-os')
-    expect(sourceFor(agent(), undefined)).toBeNull()
+describe('the source of a write (C7, from the key)', () => {
+  it("marks a key flagged cairn-os, or named like Cairn OS's runtimes (fail closed)", () => {
+    expect(memorySourceOf(agent({ memorySource: 'cairn-os' }))).toBe('cairn-os')
+    expect(memorySourceOf(agent({ agentName: 'cairn' }))).toBe('cairn-os')
+    expect(memorySourceOf(agent({ agentName: 'cairn-speak' }))).toBe('cairn-os')
+    expect(memorySourceOf(agent({ agentName: 'cairnish' }))).toBeNull()
+    expect(memorySourceOf(agent())).toBeNull()
+    expect(memorySourceOf(person)).toBeNull()
+  })
+})
+
+describe('who may write where', () => {
+  it("keeps a person's own memory to that person", () => {
+    expect(personScopeProblem({ userId: 'u1' }, ['u1'])).toBeNull()
+    expect(personScopeProblem({ userId: 'u1' }, [])).toBeNull()
+    expect(personScopeProblem({ userId: 'u2' }, ['u1'])).toContain("another person's own memory")
+  })
+
+  it("reserves the dream's episode slugs for the maintenance key", () => {
+    expect(reservedSlugProblem(agent(), 'day-2026-12-16')).toContain("the dream's")
+    expect(reservedSlugProblem(agent(), 'dream-2026-12-16')).toContain("the dream's")
+    expect(reservedSlugProblem(person, 'month-2026-12')).toContain("the dream's")
+    expect(reservedSlugProblem(agent({ agentName: 'maintenance' }), 'day-2026-12-16-cos')).toBeNull()
+    expect(reservedSlugProblem(agent(), 'day-one-notes')).toBeNull()
   })
 })

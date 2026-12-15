@@ -111,24 +111,24 @@ describe('cairn forget', () => {
     expect(seen).toEqual([])
   })
 
-  it('erases with purge, and the reason as a query parameter', async () => {
+  it('erases with purge and sends no reason: an erasure leaves no words behind', async () => {
     const seen: Seen[] = []
-    const base = await serve({ 'DELETE /api/v1/knowledge/pool-cap?purge=1&reason=wrong': { erased: 'pool-cap' } }, seen)
-    expect((await run(['forget', 'pool-cap', '--confirm', 'pool-cap', '--reason', 'wrong'], base)).code).toBe(0)
-    expect(seen[0]).toMatchObject({ method: 'DELETE', path: '/api/v1/knowledge/pool-cap?purge=1&reason=wrong' })
+    const base = await serve({ 'DELETE /api/v1/knowledge/pool-cap?purge=1': { erased: 'pool-cap' } }, seen)
+    expect((await run(['forget', 'pool-cap', '--confirm', 'pool-cap', '--reason', 'the client asked'], base)).code).toBe(0)
+    expect(seen[0]).toMatchObject({ method: 'DELETE', path: '/api/v1/knowledge/pool-cap?purge=1' })
   })
 
   it('erases by record with the URI typed back, and lists the mentions it cannot erase', async () => {
     const seen: Seen[] = []
     const uri = 'cos://cairn/lead/1'
     const base = await serve({
-      'POST /api/v1/memory/forget-about': { uri, erased: ['a', 'b'], anchor: 'lead-1', mentions: [{ slug: 'c', title: 'names it' }] },
+      'POST /api/v1/memory/forget-about': { uri, erased: ['a', 'b'], anchor: 'lead-1', mentions: [{ kind: 'task', ref: 'CIVIC-9', title: 'names it' }] },
     }, seen)
     const r = await run(['forget', '--about', uri, '--confirm', uri], base, { CAIRN_AGENT: 'erasure', CAIRN_API_KEY_ERASURE: 'erasure-key' })
     expect(r.code).toBe(0)
     expect(writes(seen)[0]?.body).toEqual({ uri, confirm: uri })
     expect(r.stdout).toContain('erased 2 memories and the anchor lead-1')
-    expect(r.stdout).toContain('c  names it')
+    expect(r.stdout).toContain('task  CIVIC-9  names it')
   })
 })
 
@@ -209,8 +209,11 @@ describe('cairn about, when the live label cannot be read', () => {
     target: uri, anchor: null, subjects: [],
     memories: [{ slug: 'csv-dialect', title: 'Their importer wants the legacy CSV dialect', kind: 'lesson', state: 'active' }],
     tasks: [{ ref: 'CIVIC-3', status: 'doing', title: 'Export for the client' }],
+    // These runs stand for a Cairn OS key; the last block below is a coding agent's.
+    mayResolveRecords: true,
   }
-  const route = { [`GET /api/v1/memory/about?target=${encodeURIComponent(uri)}`]: about }
+  const routeFor = (target: string, mayResolveRecords: boolean) =>
+    ({ [`GET /api/v1/memory/about?target=${encodeURIComponent(target)}`]: { ...about, target, mayResolveRecords } })
 
   /** A PATH holding only the fake cairn-os given, or nothing at all. */
   const pathWith = async (script: string | null) => {
@@ -223,14 +226,15 @@ describe('cairn about, when the live label cannot be read', () => {
     return dir
   }
 
-  const aboutRun = async (script: string | null, extra: string[] = []) => {
+  const aboutRun = async (script: string | null, extra: string[] = [], options: { mayResolveRecords?: boolean; target?: string } = {}) => {
     const seen: Seen[] = []
-    const base = await serve(route, seen)
+    const target = options.target ?? uri
+    const base = await serve(routeFor(target, options.mayResolveRecords ?? true), seen)
     const dir = await pathWith(script)
     const home = await mkdtemp(join(tmpdir(), 'cairn-about-home-'))
     directories.push(home)
     const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
-      const child = spawn(process.execPath, ['cli/cairn.mjs', 'about', uri, ...extra], {
+      const child = spawn(process.execPath, ['cli/cairn.mjs', 'about', target, ...extra], {
         // Only the fake on PATH: the real environment may have a cairn-os installed.
         env: { HOME: home, PATH: dir, CAIRN_BASE_URL: base, CAIRN_API_KEY: 'test-key', CAIRN_AGENT: 'test' } as unknown as NodeJS.ProcessEnv,
       })
@@ -291,6 +295,23 @@ describe('cairn about, when the live label cannot be read', () => {
     const out = JSON.parse(r.stdout)
     expect(out.record).toEqual({ uri, label: null, state: null, unavailable: 'cairn-os is not installed here' })
     expect(out.memories).toHaveLength(1)
+  })
+
+  it("never reads a ledger record under a coding agent's key: the bare URI, and cairn-os is not run", async () => {
+    const r = await aboutRun('echo \'{"data":{"label":"Acme"}}\'', [], { mayResolveRecords: false })
+    expect(r.code).toBe(0)
+    expect(r.stdout).toContain("live label unavailable: cos:// records are read with Cairn OS's key only; this key is not one")
+    expect(r.stdout).not.toContain('Acme')
+    await expect(readFile(join(r.dir, 'argv'), 'utf8')).rejects.toThrow()
+    holdsTheRest(r.stdout)
+  })
+
+  it('does not pass a stored address that reads as a flag on to another program', async () => {
+    const odd = 'cos://-evil/client/7'
+    const r = await aboutRun('echo \'{"data":{"label":"Acme"}}\'', [], { target: odd })
+    expect(r.code).toBe(0)
+    expect(r.stdout).toContain('live label unavailable: not a well-formed record address')
+    await expect(readFile(join(r.dir, 'argv'), 'utf8')).rejects.toThrow()
   })
 })
 

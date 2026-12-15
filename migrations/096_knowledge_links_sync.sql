@@ -12,6 +12,10 @@
 -- blocks and inline code are not prose, underscores read as hyphens.
 -- ===========================================================================
 
+-- Fail fast rather than queue behind a long read with every later query queued
+-- behind this one: on a timeout the migration rolls back; run it again.
+set local lock_timeout = '3s';
+
 create or replace function knowledge_body_prose(p_body text) returns text
 language sql
 immutable
@@ -90,6 +94,5 @@ create trigger knowledge_links_sync
   after insert or update of body on knowledge
   for each row execute function knowledge_links_sync_trigger();
 
--- Backfill: every body as it stands. Writes only knowledge_links, so no
--- knowledge row is touched and no updated_at moves.
-select knowledge_links_sync(id) from knowledge;
+-- The backfill of existing bodies is 099's, in its own transaction, so this
+-- one holds the trigger's lock on knowledge only as long as the DDL takes.

@@ -95,7 +95,7 @@ export const PATCH = route<Params, unknown>({
     // are checked before anything is written (0.27.0).
     const memory = body as MemoryWrite
     let extras = {}
-    if (['title', 'body', 'kind', 'about', 'people', 'agents', 'source', 'expiresAt'].some((k) => (memory as Record<string, unknown>)[k] !== undefined)) {
+    if (['title', 'body', 'kind', 'about', 'people', 'agents', 'entities', 'projects', 'expiresAt'].some((k) => (memory as Record<string, unknown>)[k] !== undefined)) {
       try {
         const existing = await getKnowledge(actor.userId, params.slug)
         if (!existing) return fail('not_found', `No knowledge "${params.slug}".`)
@@ -137,7 +137,7 @@ export const DELETE = route<Params>({
   handler: async ({ actor, params, url }) => {
     if (purging(url)) {
       try {
-        const gone = await forgetKnowledge(actor, params.slug, url.searchParams.get('reason') ?? undefined)
+        const gone = await forgetKnowledge(actor, params.slug)
         if (!gone) return fail('not_found', `No knowledge "${params.slug}".`)
         return ok(gone)
       } catch (error) {

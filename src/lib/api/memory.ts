@@ -1,8 +1,8 @@
-import { createHash } from 'node:crypto'
+import { createHash, createHmac } from 'node:crypto'
 import { pool, transaction } from '@/lib/db/client'
 import type { Actor } from './auth'
 import { recordActivity } from './activity'
-import { getKnowledge, updateKnowledge, type AboutTarget, type KnowledgeRow, type MemoryExtras } from './knowledge'
+import { getKnowledge, peopleOf, updateKnowledge, type AboutTarget, type KnowledgeRow, type MemoryExtras } from './knowledge'
 import {
   LINK_RELS,
   PERSONAL_ANCHOR_KINDS,
@@ -14,6 +14,7 @@ import {
   type LinkRel,
 } from '@/schemas/memory'
 import { normalizeSlugRef } from '@/schemas/knowledge'
+import { CAIRN_OS_SOURCE, MemoryRefusal, memorySourceOf, personScopeProblem } from './memory-access'
 import { personalDataIn, personalDataRefusal, recordDataIn, recordDataRefusal } from '@/lib/memory-guard'
 
 /**
@@ -25,13 +26,7 @@ import { personalDataIn, personalDataRefusal, recordDataIn, recordDataRefusal } 
  * why personal data and other systems' records are refused at the door.
  */
 
-export class MemoryRefusal extends Error {
-  readonly code: 'validation_failed' | 'forbidden' | 'not_found' | 'conflict'
-  constructor(code: MemoryRefusal['code'], message: string) {
-    super(message)
-    this.code = code
-  }
-}
+export { MemoryRefusal }
 
 const TASK_REF = /^([A-Za-z][A-Za-z0-9]{0,9})-(\d{1,6})$/
 const LAB_REF = /^LAB-(\d{1,6})$/i
@@ -126,14 +121,6 @@ const ownAgent = (actor: Actor, agents: string[] | undefined): string[] | undefi
   return [actor.agentName]
 }
 
-/** Keys whose writes are Cairn OS's (C7): their entries are recalled on request and never injected into a session. */
-export const cairnOsAgents = (): Set<string> =>
-  new Set((process.env.CAIRN_OS_AGENT_NAMES ?? 'cairn').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean))
-
-export const sourceFor = (actor: Actor, given: string | undefined): string | null => {
-  if (actor.agentName && cairnOsAgents().has(actor.agentName.toLowerCase())) return 'cairn-os'
-  return given ?? null
-}
 
 /**
  * The refusals that keep a shared, plain-text store clean (memory-guard.ts):
@@ -167,8 +154,26 @@ export type MemoryWrite = {
   about?: string[]
   people?: string[]
   agents?: string[]
-  source?: string
   expiresAt?: string
+  /** Scope keys the write names: an anchor among them is checked like `about`. */
+  entities?: string[]
+  projects?: string[]
+}
+
+type AnchorRow = { id: string; key: string; kind: string; ref: string | null }
+
+/** Entities named as scope, as targets the guard reads: an anchor of a person, an organisation or a lead counts as `about` it. */
+const scopeAnchors = async (keys: readonly string[] | undefined, existingId?: string): Promise<ResolvedTarget[]> => {
+  let rows: AnchorRow[] = []
+  if (keys !== undefined) {
+    rows = (await pool().query<AnchorRow>(
+      `select id, key, kind, ref from entities where key = any($1::text[]) and kind <> 'grouping'`, [keys.map((k) => k.toLowerCase())])).rows
+  } else if (existingId) {
+    rows = (await pool().query<AnchorRow>(
+      `select e.id, e.key, e.kind, e.ref from knowledge_entities ke join entities e on e.id = ke.entity_id
+        where ke.knowledge_id = $1 and e.kind <> 'grouping'`, [existingId])).rows
+  }
+  return rows.map((r) => ({ raw: r.key, target: { entityId: r.id }, anchor: r, uri: r.ref ?? undefined, label: r.ref ?? r.key }))
 }
 
 /**
@@ -187,19 +192,25 @@ export const prepareMemory = async (
   const people = ownPerson(actor, input.people)
   const agents = ownAgent(actor, input.agents)
 
+  if (!existing && memorySourceOf(actor) === CAIRN_OS_SOURCE && about.length === 0 && (input.projects ?? []).length === 0) {
+    throw new MemoryRefusal(
+      'validation_failed',
+      'Cairn OS writes here only about its own records or a project (C7): --about cos://<ledger>/<kind>/<id> or --project <KEY>.',
+    )
+  }
+
   let aboutForCheck = about
   if (!input.about && existing) aboutForCheck = await storedAbout(existing.id)
+  aboutForCheck = [...aboutForCheck, ...await scopeAnchors(input.entities, existing?.id)]
   const personScoped = (people?.length ?? 0) > 0 || (!input.people && Boolean(existing) && await hasPerson(existing!.id))
   const text = `${input.title ?? existing?.title ?? ''}\n${input.body ?? existing?.body ?? ''}`
   const problem = memoryWordsProblem(text, aboutForCheck, personScoped)
   if (problem) throw new MemoryRefusal('validation_failed', problem)
 
-  const source = sourceFor(actor, input.source)
   return {
     about,
     extras: {
       ...(input.kind ? { kind: input.kind } : {}),
-      ...(source ? { source } : {}),
       ...(input.expiresAt ? { expiresAt: input.expiresAt } : {}),
       ...(people !== undefined ? { people } : {}),
       ...(agents !== undefined ? { agents } : {}),
@@ -312,10 +323,12 @@ export const addLink = async (
   if ('knowledgeId' in target.target && target.target.knowledgeId === entry.id) {
     throw new MemoryRefusal('validation_failed', 'An entry cannot link to itself.')
   }
-  if (input.rel === 'about') {
-    const problem = memoryWordsProblem(`${entry.title}\n${entry.body}`, [target], false)
-    if (problem) throw new MemoryRefusal('validation_failed', problem)
-  }
+  const people = await peopleOf(entry.id)
+  const owner = personScopeProblem(actor, people)
+  if (owner) throw new MemoryRefusal('forbidden', owner)
+  // Any link to a person's, an organisation's or a lead's anchor, or to a record, is "about" it for the guard.
+  const problem = memoryWordsProblem(`${entry.title}\n${entry.body}`, [target], people.length > 0)
+  if (problem) throw new MemoryRefusal('validation_failed', problem)
   const [key, value] = Object.entries(target.target)[0] as [string, string]
   const result = await pool().query(
     `insert into knowledge_links (knowledge_id, rel, ${TARGET_COLUMN[key]}, reason, origin, actor_type, actor_id)
@@ -349,21 +362,42 @@ export const removeLink = async (slug: string, rel: LinkRel, to: string): Promis
 
 // --- erasure ------------------------------------------------------------------
 
-/** A body-free trace of what was erased: enough to count and to match, never the words. */
-export const erasedMark = (slug: string): string => createHash('sha256').update(slug).digest('hex').slice(0, 16)
+/**
+ * A body-free trace of what was erased: a keyed hash, so the log can count
+ * and match a later erasure of the same thing, and a guessable slug or URI
+ * cannot be recovered from it without the instance's salt (098).
+ */
+export const erasedMark = (value: string, salt: string): string =>
+  createHmac('sha256', salt).update(value).digest('hex').slice(0, 16)
 
-/** Whether this caller may erase one entry: a person, the erasure key, or the agent that wrote it. */
-export const mayForget = (actor: Actor, writtenBy: string | null): boolean =>
-  actor.actorType === 'human' || actor.agentName === 'erasure' || (writtenBy !== null && writtenBy === actor.actorId)
+const erasureSalt = async (): Promise<string> => {
+  const { rows } = await pool().query<{ erasure_salt: string }>('select erasure_salt from memory_settings limit 1')
+  if (!rows[0]) throw new Error('memory_settings has no erasure salt: run the migrations (098).')
+  return rows[0].erasure_salt
+}
+
+/**
+ * Whether this caller may erase one entry: the erasure key; for someone's own
+ * memory, only that person; otherwise a person, or the very key that wrote it
+ * (matched on the key id, never the display label).
+ */
+export const mayForget = (
+  actor: Pick<Actor, 'actorType' | 'agentName' | 'keyId' | 'userId'>,
+  entry: { authorKeyId: string | null; people: readonly string[] },
+): boolean => {
+  if (actor.agentName === 'erasure') return true
+  if (entry.people.length > 0) return entry.people.includes(actor.userId)
+  return actor.actorType === 'human' || (Boolean(actor.keyId) && entry.authorKeyId === actor.keyId)
+}
 
 /**
  * Forget one entry for real (`cairn forget <slug>`): the row and every trace
  * keyed by it (097 knowledge_erase). `unlearn` keeps meaning "it was wrong".
  */
-export const forgetKnowledge = async (actor: Actor, slug: string, reason?: string): Promise<{ forgotten: string } | null> => {
+export const forgetKnowledge = async (actor: Actor, slug: string): Promise<{ forgotten: string } | null> => {
   const entry = await getKnowledge('', slug)
   if (!entry) return null
-  if (!mayForget(actor, entry.actor_id)) {
+  if (!mayForget(actor, { authorKeyId: entry.author_key_id ?? null, people: await peopleOf(entry.id) })) {
     throw new MemoryRefusal(
       'forbidden',
       'Forgetting erases an entry and its history. An agent forgets only what its own key wrote; anything else is a person\'s to erase, or `unlearn` it.',
@@ -376,7 +410,7 @@ export const forgetKnowledge = async (actor: Actor, slug: string, reason?: strin
     actor_type: actor.actorType,
     actor_id: actor.actorId,
     event: 'knowledge_forgotten',
-    data: { mark: erasedMark(entry.slug), ...(reason ? { reason: reason.slice(0, 300) } : {}) },
+    data: { mark: erasedMark(entry.slug, await erasureSalt()) },
   }], actor.userId, actor.host)
   return { forgotten: entry.slug }
 }
@@ -389,8 +423,8 @@ export type ForgetAboutResult = {
   uri: string
   erased: string[]
   anchor: string | null
-  /** Entries that still mention the record in their words: a person reads and purges them. */
-  mentions: { slug: string; title: string }[]
+  /** What still names the record in its words, anywhere: a person reads and purges them. */
+  mentions: { kind: 'knowledge' | 'task' | 'comment' | 'session'; ref: string; title: string }[]
 }
 
 /**
@@ -398,7 +432,7 @@ export type ForgetAboutResult = {
  * `about` its URI or its anchor, those scoped to its anchor, and the anchor.
  * Mentions in free text are listed, never guessed at.
  */
-export const forgetAbout = async (actor: Actor, uri: string, reason?: string): Promise<ForgetAboutResult> => {
+export const forgetAbout = async (actor: Actor, uri: string): Promise<ForgetAboutResult> => {
   if (!mayForgetAbout(actor)) {
     throw new MemoryRefusal(
       'forbidden',
@@ -421,27 +455,44 @@ export const forgetAbout = async (actor: Actor, uri: string, reason?: string): P
     for (const row of rows) await client.query('select knowledge_erase($1)', [row.id])
     await client.query('delete from knowledge_links where target_uri = $1', [parsed.uri])
     if (anchor) await client.query('delete from entities where id = $1', [anchor.id])
+    // The events that carried the record's address: the anchor's creation and links to it.
+    const addresses = [parsed.uri, ...(anchor ? [anchor.key] : [])]
+    await client.query(
+      `delete from task_activity_events
+        where (event = 'anchor_created' and (data->>'ref' = any($1::text[]) or data->>'key' = any($1::text[])))
+           or (event = 'knowledge_linked' and data->>'to' = any($1::text[]))`, [addresses])
 
     const needles = [parsed.uri, ...(anchor && anchor.title !== anchor.key ? [anchor.title] : [])]
-    const mentions = await client.query<{ slug: string; title: string }>(
-      `select slug, title from knowledge
-        where ${needles.map((_, i) => `position(lower($${i + 1}) in lower(title || ' ' || body)) > 0`).join(' or ')}
-        order by slug limit 50`,
-      needles,
-    )
-    return { erased: rows.map((r) => r.slug).sort(), anchor: anchor?.key ?? null, mentions: mentions.rows }
+    const hit = (column: string) => needles.map((_, i) => `position(lower($${i + 1}) in lower(${column})) > 0`).join(' or ')
+    const knowledge = await client.query<{ ref: string; title: string }>(
+      `select slug as ref, title from knowledge where ${hit("title || ' ' || body")} order by slug limit 50`, needles)
+    const tasks = await client.query<{ ref: string; title: string }>(
+      `select p.key || '-' || t.number as ref, t.title from tasks t join projects p on p.id = t.project_id
+        where t.external_ref = $1 or ${hit("t.title || ' ' || coalesce(t.description, '') || ' ' || coalesce(t.resolution, '')")}
+        order by 1 limit 50`, needles)
+    const comments = await client.query<{ ref: string; title: string }>(
+      `select p.key || '-' || t.number as ref, left(c.content, 80) as title
+         from task_comments c join tasks t on t.id = c.task_id join projects p on p.id = t.project_id
+        where ${hit('c.content')} order by 1 limit 50`, needles)
+    const sessions = await client.query<{ ref: string; title: string }>(
+      `select coalesce(s.external_id, s.id::text) as ref, left(coalesce(s.request, ''), 80) as title from sessions s
+        where ${hit("coalesce(s.request, '') || ' ' || coalesce(s.learned, '') || ' ' || coalesce(s.completed, '') || ' ' || coalesce(s.next_steps, '')")}
+        order by 1 limit 50`, needles)
+    const mentions: ForgetAboutResult['mentions'] = [
+      ...knowledge.rows.map((r) => ({ kind: 'knowledge' as const, ...r })),
+      ...tasks.rows.map((r) => ({ kind: 'task' as const, ...r })),
+      ...comments.rows.map((r) => ({ kind: 'comment' as const, ...r })),
+      ...sessions.rows.map((r) => ({ kind: 'session' as const, ...r })),
+    ]
+    return { erased: rows.map((r) => r.slug).sort(), anchor: anchor?.key ?? null, mentions }
   })
 
   await recordActivity([{
     actor_type: actor.actorType,
     actor_id: actor.actorId,
     event: 'memory_forgotten_about',
-    data: {
-      uri: parsed.uri,
-      erased: result.erased.length,
-      anchor: Boolean(result.anchor),
-      ...(reason ? { reason: reason.slice(0, 300) } : {}),
-    },
+    // No address and no words: a keyed mark, and counts.
+    data: { mark: erasedMark(parsed.uri, await erasureSalt()), erased: result.erased.length, anchor: Boolean(result.anchor) },
   }], actor.userId, actor.host)
 
   return { uri: parsed.uri, ...result }
@@ -568,16 +619,20 @@ export type ProposalRow = {
   otherTitle: string | null
   reason: string | null
   proposedBy: string
+  /** The key that proposed it (098): "your own proposal" is matched on this. */
+  proposedByKeyId: string | null
+  /** The entry it would retire was written by a person. */
+  subjectByHuman: boolean
   createdAt: string
   expiresAt: string
-  /** Contradictions are a person's to settle (C5). */
+  /** A person's to settle: a contradiction (C5), a promotion built from session text, or retiring a person's entry. */
   needsPerson: boolean
 }
 
 export const openProposals = async (limit = 100): Promise<ProposalRow[]> => {
   const { rows } = await pool().query(
     `select p.id, p.op, k.slug, k.title, o.slug as other, o.title as other_title, p.reason, p.proposed_by,
-            p.created_at, p.expires_at
+            p.proposed_by_key_id, k.actor_type = 'human' as subject_by_human, p.created_at, p.expires_at
        from memory_proposals p
        join knowledge k on k.id = p.knowledge_id
        left join knowledge o on o.id = p.other_id
@@ -593,9 +648,11 @@ export const openProposals = async (limit = 100): Promise<ProposalRow[]> => {
     otherTitle: (r.other_title as string | null) ?? null,
     reason: (r.reason as string | null) ?? null,
     proposedBy: r.proposed_by as string,
+    proposedByKeyId: (r.proposed_by_key_id as string | null) ?? null,
+    subjectByHuman: Boolean(r.subject_by_human),
     createdAt: new Date(r.created_at as string).toISOString(),
     expiresAt: new Date(r.expires_at as string).toISOString(),
-    needsPerson: r.op === 'contradiction',
+    needsPerson: needsPerson({ op: r.op as ProposalRow['op'], subjectByHuman: Boolean(r.subject_by_human) }),
   }))
 }
 
@@ -604,14 +661,25 @@ export const openProposals = async (limit = 100): Promise<ProposalRow[]> => {
  * a contradiction, never one it proposed, never as the dreamer (the
  * maintenance key), and only while the day's cap holds.
  */
+const needsPerson = (proposal: Pick<ProposalRow, 'op' | 'subjectByHuman'>): boolean =>
+  proposal.op === 'contradiction' || proposal.op === 'promote' || (proposal.op === 'supersede' && proposal.subjectByHuman)
+
 export const settleProblem = (
-  actor: Pick<Actor, 'actorType' | 'actorId' | 'agentName'>,
-  proposal: Pick<ProposalRow, 'op' | 'proposedBy'>,
+  actor: Pick<Actor, 'actorType' | 'agentName' | 'keyId'>,
+  proposal: Pick<ProposalRow, 'op' | 'proposedByKeyId' | 'subjectByHuman'>,
   settledByAgentsToday: number,
+  decision: 'accepted' | 'rejected' = 'accepted',
 ): string | null => {
   if (actor.actorType === 'human') return null
   if (proposal.op === 'contradiction') return 'Two entries that contradict each other are a person\'s to settle: open Knowledge › Proposals.'
-  if (actor.agentName === 'maintenance' || proposal.proposedBy === actor.actorId) {
+  // A promotion's words come from session notes, which outside text can reach: only a person makes them memory.
+  if (proposal.op === 'promote' && decision === 'accepted') {
+    return 'A promotion is built from session notes: a person accepts it (Knowledge › Proposals); an agent may only reject it.'
+  }
+  if (proposal.op === 'supersede' && decision === 'accepted' && proposal.subjectByHuman) {
+    return 'The entry this would retire was written by a person: a person settles it.'
+  }
+  if (actor.agentName === 'maintenance' || (Boolean(actor.keyId) && proposal.proposedByKeyId === actor.keyId)) {
     return 'The dreamer does not accept its own proposals: another agent or a person settles them.'
   }
   if (settledByAgentsToday >= AGENT_ACCEPT_CAP) {
@@ -636,13 +704,44 @@ export const settleProposal = async (
   decision: 'accepted' | 'rejected',
   options: { keep?: string; reason?: string } = {},
 ): Promise<{ id: string; op: string; slug: string; decision: string; effect: string }> => {
-  const proposal = await findProposal(idOrSlug)
-  const { rows } = await pool().query<{ n: number }>(
-    `select count(*)::int as n from memory_proposals
-      where decided_by_type = 'agent' and decision in ('accepted', 'rejected') and decided_at > now() - interval '1 day'`)
-  const problem = settleProblem(actor, proposal, rows[0]?.n ?? 0)
-  if (problem) throw new MemoryRefusal('forbidden', problem)
+  const found = await findProposal(idOrSlug)
+  // One settlement at a time, the proposal held until it is marked: two
+  // agents cannot both pass the cap, nor settle the same proposal twice. The
+  // effect runs before the mark, so a failed effect leaves it open.
+  const { proposal, effect } = await transaction(async (client) => {
+    await client.query("select pg_advisory_xact_lock(hashtext('memory_proposals_settle'))")
+    const held = await client.query('select 1 from memory_proposals where id = $1 and decision is null for update', [found.id])
+    if (!held.rowCount) throw new MemoryRefusal('conflict', 'That proposal was settled in the meantime.')
+    const { rows } = await client.query<{ n: number }>(
+      `select count(*)::int as n from memory_proposals
+        where decided_by_type = 'agent' and decision in ('accepted', 'rejected') and decided_at > now() - interval '1 day'`)
+    const problem = settleProblem(actor, found, rows[0]?.n ?? 0, decision)
+    if (problem) throw new MemoryRefusal('forbidden', problem)
+    const effect = await settleEffect(actor, found, decision, options)
+    await client.query(
+      `update memory_proposals set decision = $2, decided_at = now(), decided_by = $3, decided_by_type = $4, decided_by_key_id = $5
+        where id = $1 and decision is null`,
+      [found.id, decision, actor.actorId, actor.actorType, actor.keyId ?? null],
+    )
+    return { proposal: found, effect }
+  })
+  if (decision === 'accepted' || proposal.op !== 'promote') {
+    await recordActivity([{
+      actor_type: actor.actorType,
+      actor_id: actor.actorId,
+      event: decision === 'accepted' ? 'knowledge_accepted' : 'knowledge_rejected',
+      data: { slug: proposal.slug, op: proposal.op, ...(proposal.other ? { other: proposal.other } : {}) },
+    }], actor.userId, actor.host)
+  }
+  return { id: proposal.id, op: proposal.op, slug: proposal.slug, decision, effect }
+}
 
+const settleEffect = async (
+  actor: Actor,
+  proposal: ProposalRow,
+  decision: 'accepted' | 'rejected',
+  options: { keep?: string; reason?: string },
+): Promise<string> => {
   let effect = 'nothing changed'
   if (decision === 'accepted') {
     if (proposal.op === 'promote') {
@@ -676,21 +775,7 @@ export const settleProposal = async (
           and a.slug = $1 and b.slug = $2`, [proposal.slug, proposal.other])
     effect = 'both entries stand'
   }
-
-  await pool().query(
-    `update memory_proposals set decision = $2, decided_at = now(), decided_by = $3, decided_by_type = $4
-      where id = $1 and decision is null`,
-    [proposal.id, decision, actor.actorId, actor.actorType],
-  )
-  if (decision === 'accepted' || proposal.op !== 'promote') {
-    await recordActivity([{
-      actor_type: actor.actorType,
-      actor_id: actor.actorId,
-      event: decision === 'accepted' ? 'knowledge_accepted' : 'knowledge_rejected',
-      data: { slug: proposal.slug, op: proposal.op, ...(proposal.other ? { other: proposal.other } : {}) },
-    }], actor.userId, actor.host)
-  }
-  return { id: proposal.id, op: proposal.op, slug: proposal.slug, decision, effect }
+  return effect
 }
 
 // --- days ----------------------------------------------------------------------

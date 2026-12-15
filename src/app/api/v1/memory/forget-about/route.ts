@@ -16,7 +16,7 @@ export const POST = route({
       return fail('validation_failed', `This erases every memory about ${body.uri} and its anchor. Send confirm equal to the URI.`)
     }
     try {
-      return ok(await forgetAbout(actor, body.uri.trim(), body.reason))
+      return ok(await forgetAbout(actor, body.uri.trim()))
     } catch (error) {
       if (error instanceof MemoryRefusal) return fail(error.code, error.message)
       throw error

@@ -107,7 +107,9 @@ describe('what a session is handed from memory (0.27.0, C10)', () => {
     const query = db.sql.find((q) => q.text.includes('knowledge_people'))
     expect(query?.params[0]).toBe('user')
     expect(query?.text).toContain("kind = 'preference'")
-    expect(query?.text).toContain("k.source <> 'cairn-os'")
+    // Written here, and last written by them: another user's edit stops it being injected.
+    expect(query?.text).toContain('k.source is null')
+    expect(query?.text).toContain('k.last_writer_user_id = $1')
     expect(query?.text).toContain("state = 'active'")
   })
 

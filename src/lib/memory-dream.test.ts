@@ -9,6 +9,8 @@ import {
   learnedLines,
   monthOf,
   NIGHT_CAPS,
+  outsidePlan,
+  EPISODE_LINKS_CAP,
   stampProblem,
 } from './memory-dream'
 
@@ -42,12 +44,47 @@ describe("the night's caps", () => {
 })
 
 describe('the stamp', () => {
+  const NONCE = 'a'.repeat(32)
   it('holds for the day it was drawn, for twelve hours', () => {
-    const stamp = dreamStamp('2026-12-15', NOW - 3_600_000)
+    const stamp = dreamStamp('2026-12-15', NOW - 3_600_000, NONCE)
     expect(stampProblem(stamp, '2026-12-15', NOW)).toBeNull()
     expect(stampProblem(stamp, '2026-12-14', NOW)).toContain('drawn for 2026-12-15')
-    expect(stampProblem(dreamStamp('2026-12-15', NOW - 13 * 3_600_000), '2026-12-15', NOW)).toContain('older than 12 hours')
+    expect(stampProblem(dreamStamp('2026-12-15', NOW - 13 * 3_600_000, NONCE), '2026-12-15', NOW)).toContain('older than 12 hours')
     expect(stampProblem('2026-12-15.banana', '2026-12-15', NOW)).toContain('not drawn by the server')
+  })
+
+  it('needs the random token the server keeps, not just a day and a time', () => {
+    expect(stampProblem(`2026-12-15.${NOW - 1000}`, '2026-12-15', NOW)).toContain('not drawn by the server')
+    expect(stampProblem(dreamStamp('2026-12-15', NOW - 1000, 'guess'), '2026-12-15', NOW)).toContain('not drawn by the server')
+  })
+})
+
+describe('an apply stays inside its plan', () => {
+  const allowed = { sessions: ['s1'], tasks: ['COS-1'], slugs: ['a', 'b'] }
+  const none = { episodes: [], links: [], proposals: [] }
+
+  it('passes what the plan offered', () => {
+    expect(outsidePlan({
+      episodes: [{ sessions: ['s1'], tasks: ['cos-1'] }],
+      links: [{ slug: 'a', to: 'b' }, { slug: 'a', to: 'COS-1' }],
+      proposals: [{ op: 'promote', session: 's1' }, { op: 'supersede', slug: 'a', other: 'b' }],
+    }, allowed)).toEqual([])
+  })
+
+  it('names every session, task and entry it was never shown', () => {
+    expect(outsidePlan({
+      ...none,
+      episodes: [{ sessions: ['s9'], tasks: ['COS-9'] }],
+      links: [{ slug: 'secret-note', to: 'a' }],
+      proposals: [{ op: 'archive', slug: 'someone-elses' }, { op: 'promote' }],
+    }, allowed)).toEqual([
+      'session s9', 'task COS-9', 'entry secret-note', 'entry someone-elses', 'a promotion without a planned session (none)',
+    ])
+  })
+
+  it('caps what one episode cites', () => {
+    const many = Array.from({ length: EPISODE_LINKS_CAP + 1 }, () => 's1')
+    expect(outsidePlan({ ...none, episodes: [{ sessions: many, tasks: [] }] }, allowed)[0]).toContain(`over ${EPISODE_LINKS_CAP}`)
   })
 })
 

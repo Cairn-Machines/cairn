@@ -35,9 +35,10 @@ export const memoryPaths = ({ json, body, okResponse, errorResponse }: OpenapiHe
       description:
         'Memories linked `about` it or scoped to its anchor, the anchor, tasks whose `external_ref` is the URI or that ' +
         'those memories link, and subjects. The record\'s live label is not here: the server never calls another system, ' +
-        'the CLI resolves it with the caller\'s own key.',
+        'the CLI resolves it with the caller\'s own key, and a cos:// or quarry:// label only when `mayResolveRecords` ' +
+        '(a Cairn OS key) is true.',
       parameters: [{ name: 'target', in: 'query', required: true, schema: { type: 'string' } }],
-      responses: { '200': okResponse('{ target, anchor, memories, tasks, subjects }.'), '404': errorResponse },
+      responses: { '200': okResponse('{ target, anchor, memories, tasks, subjects, mayResolveRecords }.'), '404': errorResponse },
     },
   },
   '/memory/forget-about': {
@@ -45,9 +46,10 @@ export const memoryPaths = ({ json, body, okResponse, errorResponse }: OpenapiHe
       summary: 'Erase everything tied to a record another system erased',
       description:
         'Every memory linked `about` the URI or scoped to its anchor is erased with its revisions, links, proposals, ' +
-        'reads and returned slugs; the anchor goes too. Only the dedicated `erasure` key or a signed-in administrator; ' +
-        '`confirm` repeats the URI. Logged without words (`memory_forgotten_about`). `mentions` lists entries that ' +
-        'still name the record in their text, for a person to read: free text is never guessed at.',
+        'reads, searches and events; the anchor goes too, with the events that carried its address. Only the dedicated ' +
+        '`erasure` key or a signed-in administrator; `confirm` repeats the URI. Logged as a keyed mark and counts ' +
+        '(`memory_forgotten_about`), never the URI. `mentions` lists entries, tasks, comments and sessions that still ' +
+        'name the record in their text ({ kind, ref, title }), for a person to read: free text is never guessed at.',
       requestBody: body(json(forgetAbout)),
       responses: { '200': okResponse('{ uri, erased, anchor, mentions }.'), '403': errorResponse, '400': errorResponse },
     },

@@ -139,8 +139,6 @@ export const memoryWriteFields = {
   people: z.array(z.string().min(1).max(120)).max(1).optional(),
   /** Only the calling agent (`self`). */
   agents: z.array(z.string().min(1).max(40)).max(1).optional(),
-  /** The system that wrote it, when it is not this workspace's own agents. It can be set, never cleared. */
-  source: z.string().regex(/^[a-z][a-z0-9-]{1,30}$/).optional(),
   expiresAt: z.string().datetime({ offset: true }).optional(),
 }
 
@@ -159,7 +157,6 @@ export const forgetAbout = z.object({
   uri: memoryUri,
   /** Typed back, as a project delete is: an erasure takes everything tied to the record. */
   confirm: z.string().max(420),
-  reason: z.string().min(1).max(300).optional(),
 })
 
 export const proposalDecision = z.object({

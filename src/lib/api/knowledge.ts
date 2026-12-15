@@ -5,6 +5,7 @@ import type { Actor } from './auth'
 import { normalizeSlugRef, slugify, type KnowledgeCreate, type KnowledgeUpdate } from '@/schemas/knowledge'
 import { findTask } from './tasks'
 import { projectIdForFormerKey } from './project-keys'
+import { CAIRN_OS_SOURCE, MemoryRefusal, memorySourceOf, personScopeProblem, reservedSlugProblem } from './memory-access'
 
 /**
  * Knowledge: the durable half of memory.
@@ -21,7 +22,7 @@ import { projectIdForFormerKey } from './project-keys'
 const COLUMNS =
   'id, slug, title, body, labels, verified_at, superseded_by, actor_type, actor_id, ' +
   'source_task_id, source_session_id, source_session_ref, created_at, updated_at, ' +
-  'kind, state, source, expires_at'
+  'kind, state, source, expires_at, author_key_id, last_writer_user_id'
 
 export type KnowledgeRow = {
   id: string
@@ -48,6 +49,9 @@ export type KnowledgeRow = {
   state?: string
   source?: string | null
   expires_at?: string | null
+  /** The key that wrote it (098): "its own key" is this, never the display label. */
+  author_key_id?: string | null
+  last_writer_user_id?: string | null
   /** Person and agent scopes, and what it is about (links of rel `about`), as their addresses. */
   people?: string[]
   agents?: string[]
@@ -499,9 +503,32 @@ export const inferProvenance = async (
   }
 }
 
+/**
+ * The source a write leaves on an entry: the key's (Cairn OS's keys write
+ * `cairn-os`), or the taint a caller carries forward from Cairn OS input.
+ * Never a value the request chose.
+ */
+const writeSource = (actor: Actor, extras: MemoryExtras): string | null =>
+  memorySourceOf(actor) ?? (extras.source === CAIRN_OS_SOURCE ? CAIRN_OS_SOURCE : null)
+
+/** The people an entry belongs to, if it is someone's own memory. */
+export const peopleOf = async (knowledgeId: string, client?: PoolClient): Promise<string[]> => {
+  const { rows } = await (client ?? pool()).query<{ user_id: string }>(
+    'select user_id from knowledge_people where knowledge_id = $1', [knowledgeId])
+  return rows.map((r) => r.user_id)
+}
+
+/** Refuses any write to another person's own memory (B2). */
+const guardPersonScope = async (actor: Actor, knowledgeId: string, client?: PoolClient) => {
+  const problem = personScopeProblem(actor, await peopleOf(knowledgeId, client))
+  if (problem) throw new MemoryRefusal('forbidden', problem)
+}
+
 export const createKnowledge = async (actor: Actor, input: KnowledgeCreate, extras: MemoryExtras = {}) => {
   const slug = input.slug ?? slugify(input.title)
   if (!slug) throw new Error('Could not derive a slug from that title; pass --slug.')
+  const reserved = reservedSlugProblem(actor, slug)
+  if (reserved) throw new MemoryRefusal('validation_failed', reserved)
 
   const { ids, missing } = await resolveProjects(actor.userId, input.projects)
   if (missing.length > 0) throw new Error(`No such project: ${missing.join(', ')}`)
@@ -529,12 +556,13 @@ export const createKnowledge = async (actor: Actor, input: KnowledgeCreate, extr
         `insert into knowledge
           (owner_user_id, slug, title, body, labels, actor_type, actor_id,
            source_task_id, source_session_id, source_session_ref, verified_at,
-           kind, state, source, expires_at)
-         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) returning *`,
+           kind, state, source, expires_at, author_key_id, last_writer_user_id, last_writer_key_id)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$1,$16) returning *`,
         [actor.userId, slug, input.title, input.body, input.labels, actor.actorType,
           actor.actorId, provenance.taskId, provenance.sessionId, actor.sessionId,
           input.verified ? new Date().toISOString() : null,
-          extras.kind ?? 'fact', extras.state ?? 'active', extras.source ?? null, extras.expiresAt ?? null],
+          extras.kind ?? 'fact', extras.state ?? 'active', writeSource(actor, extras), extras.expiresAt ?? null,
+          actor.keyId ?? null],
       )
       const row = inserted.rows[0] as KnowledgeRow
       if (ids.length > 0) {
@@ -719,6 +747,7 @@ export const knowledgeRevisions = async (
 export const updateKnowledge = async (actor: Actor, slug: string, patch: KnowledgeUpdate, extras: MemoryExtras = {}) => {
   const existing = await getKnowledge(actor.userId, slug)
   if (!existing) return null
+  await guardPersonScope(actor, existing.id)
 
   const fields: Record<string, unknown> = {}
   if (patch.title !== undefined) fields.title = patch.title
@@ -729,8 +758,9 @@ export const updateKnowledge = async (actor: Actor, slug: string, patch: Knowled
   }
   if (extras.kind !== undefined) fields.kind = extras.kind
   if (extras.state !== undefined) fields.state = extras.state
-  // Set, never cleared: once another system wrote into an entry, that stays said (C7).
-  if (extras.source) fields.source = extras.source
+  // From the key, never the request; once set it is fixed (098 refuses a change).
+  const source = writeSource(actor, extras)
+  if (source && existing.source !== source) fields.source = source
   if (extras.expiresAt !== undefined) fields.expires_at = extras.expiresAt
 
   if (patch.supersededBy !== undefined) {
@@ -788,6 +818,10 @@ export const updateKnowledge = async (actor: Actor, slug: string, patch: Knowled
     }
     await replaceExplicitFiles(client, existing.id, patch.files)
     await writeMemoryScopes(client, actor, existing.id, extras)
+    // Who wrote it last: a person's preference is injected only while they did.
+    await client.query(
+      'update knowledge set last_writer_user_id = $2, last_writer_key_id = $3 where id = $1',
+      [existing.id, actor.userId, actor.keyId ?? null])
     if (projectIds !== undefined) {
       await client.query('delete from knowledge_projects where knowledge_id = $1', [existing.id])
       if (projectIds.length > 0) {
