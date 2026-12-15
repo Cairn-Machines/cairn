@@ -5063,33 +5063,51 @@ const TASK_REF = /^[A-Za-z][A-Za-z0-9]*-\d+$/
 const MEMORY_URI = /^[a-z][a-z0-9+.-]{1,15}:\/\/\S+$/
 const RESOLVE_TIMEOUT_MS = 10_000
 
+/**
+ * A record's live label, read with its own system's CLI and the caller's key.
+ * Never throws and never fails the command: a CLI that is missing, refuses
+ * the verb (cairn-os has no ref show yet), times out or answers in another
+ * shape leaves the stored URI and what Croft holds, with the reason the label
+ * is unavailable.
+ */
 const resolveRecord = (uri) => {
+  const unavailable = (reason) => ({ uri, label: null, state: null, unavailable: reason })
   const m = /^([a-z][a-z0-9+.-]*):\/\/([^/]+)\/(.+)$/.exec(uri)
-  if (!m) return null
+  if (!m) return unavailable('no resolver for this URI')
   const [, scheme, host, rest] = m
   const ask = (cmd, args) => {
-    const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: RESOLVE_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] })
+    let r
+    try {
+      r = spawnSync(cmd, args, { encoding: 'utf8', timeout: RESOLVE_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] })
+    } catch (error) {
+      return { error: cmd + ' could not be run (' + error.message + ')' }
+    }
     if (r.error?.code === 'ENOENT') return { error: cmd + ' is not installed here' }
-    if (r.status !== 0) return { error: (r.stderr || r.stdout || '').trim().split('\n')[0] || cmd + ' failed' }
+    if (r.error) return { error: cmd + ' did not answer (' + (r.error.code ?? r.error.message) + ')' }
+    if (r.status !== 0) return { error: cmd + ' refused: ' + ((r.stderr || r.stdout || '').trim().split('\n')[0] || 'exit ' + r.status) }
     try {
       const parsed = JSON.parse(r.stdout)
-      return parsed?.data ?? parsed
+      return parsed && typeof parsed === 'object' && parsed.data && typeof parsed.data === 'object' ? parsed.data : parsed
     } catch {
       return { error: cmd + ' answered something other than JSON' }
     }
   }
-  const labelOf = (v) => v?.error ? { error: v.error } : { label: v?.label ?? v?.title ?? v?.name ?? null, state: v?.state ?? v?.status ?? null }
+  const labelOf = (v) => {
+    if (v && typeof v === 'object' && typeof v.error === 'string') return unavailable(v.error)
+    const label = v && typeof v === 'object' && !Array.isArray(v) ? [v.label, v.title, v.name].find((x) => typeof x === 'string' && x.trim()) : undefined
+    if (!label) return unavailable('the resolver answered in another shape (no label, title or name)')
+    const state = [v.state, v.status].find((x) => typeof x === 'string') ?? null
+    return { uri, label: label.trim(), state, unavailable: null }
+  }
   if (scheme === 'cos') return labelOf(ask('cairn-os', ['--instance', host, 'ref', 'show', uri, '--json']))
   if (scheme === 'quarry') return labelOf(ask('quarry', ['--instance', host, 'ref', 'show', uri, '--json']))
-  if (scheme === 'croft') {
-    return labelOf(ask(process.execPath, [process.argv[1], 'show', rest, '--json', '--instance', host]))
-  }
+  if (scheme === 'croft') return labelOf(ask(process.execPath, [process.argv[1], 'show', rest, '--json', '--instance', host]))
   if (scheme === 'gh') {
     const g = /^([^/]+)\/(issue|pull)\/(\d+)$/.exec(rest)
-    if (!g) return null
+    if (!g) return unavailable('not an issue or pull request URI')
     return labelOf(ask('gh', [g[2] === 'pull' ? 'pr' : 'issue', 'view', g[3], '--repo', host + '/' + g[1], '--json', 'title,state']))
   }
-  return null
+  return unavailable('no resolver for ' + scheme + '://')
 }
 
 const memoryRows = (results) =>
@@ -7352,11 +7370,19 @@ const commands = {
   async about() {
     const target = need(positional[0], 'usage: cairn about <uri|anchor|slug|ref>')
     const data = await request('GET', '/api/v1/memory/about?' + new URLSearchParams({ target }))
-    const record = MEMORY_URI.test(target) && !flags['no-resolve'] ? resolveRecord(target) : null
+    // The stored URI: the target itself, or the record an anchor stands for.
+    const uri = MEMORY_URI.test(target) ? target : (data.anchor?.ref ?? null)
+    const record = !uri ? null
+      : flags['no-resolve'] ? { uri, label: null, state: null, unavailable: 'not asked (--no-resolve)' }
+        : resolveRecord(uri)
     if (FORMAT !== 'tsv') return emit({ ...data, record })
     const out = ['# ' + target]
-    if (record?.label) out.push('  ' + record.label + (record.state ? '  [' + record.state + ']' : ''))
-    else if (record?.error) out.push('  (not resolved: ' + record.error + ')')
+    if (record) {
+      out.push('  record  ' + record.uri)
+      out.push(record.label
+        ? '  label   ' + record.label + (record.state ? '  [' + record.state + ']' : '')
+        : '  live label unavailable: ' + record.unavailable)
+    }
     if (data.anchor) out.push('  anchor ' + data.anchor.key + ' (' + data.anchor.kind + ')')
     out.push('', data.memories.length ? 'memories' : 'memories: none')
     for (const m of data.memories) out.push('  ' + m.slug + '  [' + m.kind + (m.state !== 'active' ? ', ' + m.state : '') + ']  ' + m.title)

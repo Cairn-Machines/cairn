@@ -256,6 +256,17 @@ const LINK_JOINS = `
   left join sessions se on se.id = l.target_session_id`
 
 /** Every link from an entry, and every link to it from another entry. */
+/** The anchors an entry is scoped to or linked about, with their kind and record URI. */
+export const anchorsOf = async (knowledgeId: string): Promise<{ key: string; kind: string; ref: string | null; title: string }[]> => {
+  const { rows } = await pool().query(
+    `select distinct e.key, e.kind, e.ref, e.title from entities e
+      where e.kind <> 'grouping' and (
+        e.id in (select entity_id from knowledge_entities where knowledge_id = $1)
+        or e.id in (select target_entity_id from knowledge_links where knowledge_id = $1 and target_entity_id is not null))
+      order by e.kind, e.key`, [knowledgeId])
+  return rows.map((r) => ({ key: r.key as string, kind: r.kind as string, ref: (r.ref as string | null) ?? null, title: r.title as string }))
+}
+
 export const linksOf = async (slug: string): Promise<{ entry: string; links: LinkRow[] } | null> => {
   const entry = await getKnowledge('', slug)
   if (!entry) return null

@@ -5,6 +5,7 @@ import { createKnowledge, getKnowledge, listKnowledge, updateKnowledge } from '@
 import {
   aboutTarget,
   addLink,
+  anchorsOf,
   forgetAbout,
   forgetKnowledge,
   linksOf,
@@ -155,6 +156,12 @@ describe('about and the graph', () => {
     const about = await aboutTarget('cos://cairn/lead/L1')
     expect(about.memories.map((m) => m.slug)).toContain(s('lead-export'))
     expect(about.tasks.map((t) => t.ref)).toEqual([`${KEY}-1`])
+  })
+
+  it('lists the anchors an entry is about, for its page', async () => {
+    await pool().query(`insert into entities (owner_user_id, key, title, kind, ref) values ($1, $2, 'Acme', 'organisation', 'cos://cairn/client/A1')`, [ownerId, `acme-${suffix}`])
+    const row = await remember(claude, s('acme-lesson'), 'Acme reviews every deliverable with their CTO', '', { kind: 'lesson', about: [`acme-${suffix}`] })
+    expect(await anchorsOf(row!.id)).toEqual([{ key: `acme-${suffix}`, kind: 'organisation', ref: 'cos://cairn/client/A1', title: 'Acme' }])
   })
 
   it('draws the neighbourhood of an entry', async () => {

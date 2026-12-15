@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { createServer, type Server } from 'node:http'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
@@ -202,3 +202,95 @@ describe('cairn dream', () => {
     expect(seen).toEqual([])
   })
 })
+
+describe('cairn about, when the live label cannot be read', () => {
+  const uri = 'cos://cairn/client/7'
+  const about = {
+    target: uri, anchor: null, subjects: [],
+    memories: [{ slug: 'csv-dialect', title: 'Their importer wants the legacy CSV dialect', kind: 'lesson', state: 'active' }],
+    tasks: [{ ref: 'CIVIC-3', status: 'doing', title: 'Export for the client' }],
+  }
+  const route = { [`GET /api/v1/memory/about?target=${encodeURIComponent(uri)}`]: about }
+
+  /** A PATH holding only the fake cairn-os given, or nothing at all. */
+  const pathWith = async (script: string | null) => {
+    const dir = await mkdtemp(join(tmpdir(), 'cairn-about-path-'))
+    directories.push(dir)
+    if (script !== null) {
+      await writeFile(join(dir, 'cairn-os'), `#!/bin/sh\necho "$@" > "${dir}/argv"\n${script}\n`)
+      await chmod(join(dir, 'cairn-os'), 0o755)
+    }
+    return dir
+  }
+
+  const aboutRun = async (script: string | null, extra: string[] = []) => {
+    const seen: Seen[] = []
+    const base = await serve(route, seen)
+    const dir = await pathWith(script)
+    const home = await mkdtemp(join(tmpdir(), 'cairn-about-home-'))
+    directories.push(home)
+    const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+      const child = spawn(process.execPath, ['cli/cairn.mjs', 'about', uri, ...extra], {
+        // Only the fake on PATH: the real environment may have a cairn-os installed.
+        env: { HOME: home, PATH: dir, CAIRN_BASE_URL: base, CAIRN_API_KEY: 'test-key', CAIRN_AGENT: 'test' } as unknown as NodeJS.ProcessEnv,
+      })
+      let stdout = ''
+      let stderr = ''
+      child.stdout.on('data', (c: Buffer) => { stdout += c.toString() })
+      child.stderr.on('data', (c: Buffer) => { stderr += c.toString() })
+      child.on('error', reject)
+      child.on('close', (code) => resolve({ code, stdout, stderr }))
+      child.stdin.end('')
+    })
+    return { ...result, dir }
+  }
+
+  const holdsTheRest = (stdout: string) => {
+    expect(stdout).toContain(`  record  ${uri}`)
+    expect(stdout).toContain('csv-dialect  [lesson]  Their importer wants the legacy CSV dialect')
+    expect(stdout).toContain('CIVIC-3  doing  Export for the client')
+  }
+
+  it('says so when cairn-os is not installed, and exits 0', async () => {
+    const r = await aboutRun(null)
+    expect(r.code).toBe(0)
+    expect(r.stdout).toContain('live label unavailable: cairn-os is not installed here')
+    holdsTheRest(r.stdout)
+  })
+
+  it('says so when cairn-os has no ref show yet', async () => {
+    const r = await aboutRun('echo "unknown command: ref" >&2; exit 2')
+    expect(r.code).toBe(0)
+    expect(r.stdout).toContain('live label unavailable: cairn-os refused: unknown command: ref')
+    holdsTheRest(r.stdout)
+  })
+
+  it.each([
+    ['text instead of JSON', 'echo "Acme, a client"', 'cairn-os answered something other than JSON'],
+    ['JSON with no label', 'echo \'{"data":{"id":"7","kind":"client"}}\'', 'the resolver answered in another shape'],
+    ['a JSON list', 'echo \'[{"label":"Acme"}]\'', 'the resolver answered in another shape'],
+    ['JSON null', 'echo null', 'the resolver answered in another shape'],
+  ])('says so when cairn-os answers %s', async (_name, script, said) => {
+    const r = await aboutRun(script)
+    expect(r.code).toBe(0)
+    expect(r.stdout).toContain(`live label unavailable: ${said}`)
+    holdsTheRest(r.stdout)
+  })
+
+  it('shows the label when cairn-os answers, asked with the ledger and the URI', async () => {
+    const r = await aboutRun('echo \'{"success":true,"data":{"label":"Acme","state":"active"}}\'')
+    expect(r.code).toBe(0)
+    expect(r.stdout).toContain('  label   Acme  [active]')
+    expect((await readFile(join(r.dir, 'argv'), 'utf8')).trim()).toBe(`--instance cairn ref show ${uri} --json`)
+    holdsTheRest(r.stdout)
+  })
+
+  it('carries the reason in --json, with the stored URI', async () => {
+    const r = await aboutRun(null, ['--json'])
+    expect(r.code).toBe(0)
+    const out = JSON.parse(r.stdout)
+    expect(out.record).toEqual({ uri, label: null, state: null, unavailable: 'cairn-os is not installed here' })
+    expect(out.memories).toHaveLength(1)
+  })
+})
+
