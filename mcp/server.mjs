@@ -455,7 +455,7 @@ const TOOLS = [
     name: 'cairn_about',
     description:
       'Everything held on one record or anchor: the memories about it, the tasks that name it, ' +
-      'the subjects. A cos:// or gh:// label is read with that system\'s own CLI.',
+      'the subjects. A gh:// label is read with gh; a cos:// label only under a Cairn OS key, otherwise the bare URI.',
     inputSchema: {
       type: 'object',
       properties: { target: { type: 'string', description: 'A URI, anchor key, slug or task ref.' } },
@@ -471,10 +471,10 @@ const TOOLS = [
       'which keeps the history. Erasing everything about a record is the erasure key\'s, by CLI only.',
     inputSchema: {
       type: 'object',
-      properties: { slug: { type: 'string' }, reason: { type: 'string' } },
+      properties: { slug: { type: 'string' } },
       required: ['slug'],
     },
-    run: (a) => ['forget', a.slug, '--confirm', a.slug, ...(a.reason ? ['--reason', a.reason] : [])],
+    run: (a) => ['forget', a.slug, '--confirm', a.slug],
   },
   {
     name: 'cairn_graph',

@@ -3550,7 +3550,8 @@ const HELP = `cairn — agent-first task tracker and shared memory
                                    systems' records (amounts, stages, deadlines, members)
     cairn about <uri|anchor|slug|ref>  what is held on it: memories, tasks, subjects; the
                                    record's label is read with its own system's CLI and
-                                   your key, never Cairn's (--no-resolve to skip)
+                                   your key (a ledger record only under its own system's
+                                   key, else the bare address; --no-resolve to skip)
     cairn anchor add <uri|key> --kind person|organisation|lead|project|system [--title T]
                                    a person by reference only, no name; cairn anchors [--kind K]
     cairn link <slug> --to X [--rel relates|supports|about|derived_from|follows] [--undo]
@@ -5070,11 +5071,16 @@ const RESOLVE_TIMEOUT_MS = 10_000
  * shape leaves the stored URI and what Croft holds, with the reason the label
  * is unavailable.
  */
-const resolveRecord = (uri) => {
+const resolveRecord = (uri, mayResolveRecords = false) => {
   const unavailable = (reason) => ({ uri, label: null, state: null, unavailable: reason })
   const m = /^([a-z][a-z0-9+.-]*):\/\/([^/]+)\/(.+)$/.exec(uri)
   if (!m) return unavailable('no resolver for this URI')
   const [, scheme, host, rest] = m
+  // Stored text reaches another program's argv: a host or path that reads as a flag is not passed on.
+  if (!/^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$/.test(host) || rest.startsWith('-')) return unavailable('not a well-formed record address')
+  if ((scheme === 'cos' || scheme === 'quarry') && !mayResolveRecords) {
+    return unavailable(scheme + ':// records are read with Cairn OS\'s key only; this key is not one')
+  }
   const ask = (cmd, args) => {
     let r
     try {
@@ -7356,7 +7362,6 @@ const commands = {
     if (about.length) payload.about = about
     if (people.length) payload.people = people
     if (agents.length) payload.agents = agents
-    if (flags.source) payload.source = valueFlag('source')
     if (flags.expires) payload.expiresAt = valueFlag('expires', ': a date, YYYY-MM-DD')
     if (flags.slug) payload.slug = flags.slug
     if (flags.task) payload.sourceTaskRef = flags.task
@@ -7374,7 +7379,7 @@ const commands = {
     const uri = MEMORY_URI.test(target) ? target : (data.anchor?.ref ?? null)
     const record = !uri ? null
       : flags['no-resolve'] ? { uri, label: null, state: null, unavailable: 'not asked (--no-resolve)' }
-        : resolveRecord(uri)
+        : resolveRecord(uri, data.mayResolveRecords === true)
     if (FORMAT !== 'tsv') return emit({ ...data, record })
     const out = ['# ' + target]
     if (record) {
@@ -7403,20 +7408,20 @@ const commands = {
    * record only under the erasure key (C8). Both are typed back.
    */
   async forget() {
-    const reason = typeof flags.reason === 'string' ? flags.reason : undefined
+    // No reason is sent: an erasure is logged as a keyed mark and counts, never words.
     if (flags.about) {
       const uri = valueFlag('about', ': the URI of the record that was erased')
       if (flags.confirm !== uri) {
         die('This erases every memory about ' + uri + ' and its anchor, with their history; it cannot be undone.\n' +
           'It runs under the erasure key only (CAIRN_AGENT=erasure). Re-run with --confirm ' + uri)
       }
-      const r = await request('POST', '/api/v1/memory/forget-about', { uri, confirm: uri, ...(reason ? { reason } : {}) })
+      const r = await request('POST', '/api/v1/memory/forget-about', { uri, confirm: uri })
       if (FORMAT !== 'tsv') return emit(r)
       const out = ['erased ' + r.erased.length + ' memor' + (r.erased.length === 1 ? 'y' : 'ies') + (r.anchor ? ' and the anchor ' + r.anchor : '')]
       for (const slug of r.erased) out.push('  ' + slug)
       if (r.mentions.length) {
         out.push('', 'still named in the text of these (read them; nothing is guessed from free text):')
-        for (const m of r.mentions) out.push('  ' + m.slug + '  ' + truncate(m.title, 60))
+        for (const m of r.mentions) out.push('  ' + m.kind + '  ' + m.ref + '  ' + truncate(m.title, 60))
       }
       return process.stdout.write(out.join('\n') + '\n')
     }
@@ -7425,7 +7430,7 @@ const commands = {
       die('This erases ' + slug + ' with its history, links and reads; it cannot be undone.\n' +
         'cairn unlearn keeps the history. Re-run with --confirm ' + slug + ' to erase it.')
     }
-    const query = new URLSearchParams({ purge: '1', ...(reason ? { reason } : {}) })
+    const query = new URLSearchParams({ purge: '1' })
     emit(await request('DELETE', '/api/v1/knowledge/' + encodeURIComponent(slug) + '?' + query))
   },
 
