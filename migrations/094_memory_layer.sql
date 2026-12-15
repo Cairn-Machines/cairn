@@ -62,7 +62,7 @@ alter table entities add constraint entities_kind_check
 
 alter table entities drop constraint if exists entities_ref_shape;
 alter table entities add constraint entities_ref_shape
-  check (ref is null or ref ~ '^[a-z][a-z0-9+.-]{1,15}://[^[:space:]]{1,400}$') not valid;
+  check (ref is null or (ref ~ '^[a-z][a-z0-9+.-]{1,15}://[^[:space:]]+$' and length(ref) <= 420)) not valid;
 
 create unique index if not exists entities_ref_unique on entities (ref) where ref is not null;
 
@@ -105,7 +105,7 @@ create table if not exists knowledge_links (
   target_subject_id  uuid references subjects(id) on delete cascade,
   target_entity_id   uuid references entities(id) on delete cascade,
   target_session_id  uuid references sessions(id) on delete cascade,
-  target_uri         text check (target_uri is null or target_uri ~ '^[a-z][a-z0-9+.-]{1,15}://[^[:space:]]{1,400}$'),
+  target_uri         text check (target_uri is null or (target_uri ~ '^[a-z][a-z0-9+.-]{1,15}://[^[:space:]]+$' and length(target_uri) <= 420)),
   reason             text check (reason is null or length(reason) <= 500),
   origin             text not null default 'explicit' check (origin in ('body', 'explicit', 'dream')),
   actor_type         text check (actor_type is null or actor_type in ('human', 'agent')),
