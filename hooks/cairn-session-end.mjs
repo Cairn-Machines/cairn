@@ -732,7 +732,8 @@ Return ONLY a JSON object, no prose around it, with exactly these keys:
                beginning and its end, with the middle cut -- so cover the span
                rather than only the first thing in it.
   "learned"    what is now known that was not before - findings, causes, measurements,
-               and dead ends. Dead ends matter as much as fixes. Empty string if nothing.
+               and dead ends, one claim per line so each can be kept on its own.
+               Dead ends matter as much as fixes. Empty string if nothing.
   "completed"  what actually landed. Empty string if nothing did.
   "next_steps" what the next session should pick up, verbatim enough to act on.
                Empty string if the work is finished.

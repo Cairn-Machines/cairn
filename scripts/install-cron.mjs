@@ -264,6 +264,14 @@ const JOBS = [
     command: [CLI, 'vitals', ...ALL_INSTANCES, ...(NOTIFY_VITALS ? ['--notify', NOTIFY_VITALS] : [])],
   },
   {
+    name: 'dream',
+    why: "Croft's dream: yesterday's episodes, links and proposals, under the maintenance key (0.27.0).",
+    requires: [CLI],
+    at: { hour: 3, minute: 30 },
+    env: { CAIRN_AGENT: 'maintenance' },
+    command: [CLI, 'dream', ...ALL_INSTANCES],
+  },
+  {
     name: 'agent-files',
     why: 'Repairs the skill, CLI and hooks wherever a runtime reads a stale copy.',
     requires: [SYNC, NODE],
