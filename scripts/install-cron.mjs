@@ -265,7 +265,7 @@ const JOBS = [
   },
   {
     name: 'dream',
-    why: "Croft's dream: yesterday's episodes, links and proposals, under the maintenance key (0.27.0).",
+    why: "The memory's nightly dream: yesterday's episodes, links and proposals, under the maintenance key.",
     requires: [CLI],
     at: { hour: 3, minute: 30 },
     env: { CAIRN_AGENT: 'maintenance' },

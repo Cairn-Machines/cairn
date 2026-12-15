@@ -120,6 +120,39 @@ are not recalls:** pass `--sweep` (or `CAIRN_SWEEP=1`) when looping over entries
 
 Facts a scan of your systems could rediscover belong in that system's map, not in Cairn's knowledge.
 
+## Memory: kinds, what it is about, recall, forgetting
+
+```bash
+cairn remember "Prefers short summaries over long reports" --kind preference --person me
+cairn remember "Their importer wants the legacy CSV dialect" --kind lesson --about cos://acme/client/01HZ
+cairn recall "csv export" --about cos://acme/client/01HZ   # ranked, each line says why
+cairn about cos://acme/client/01HZ        # memories, tasks and subjects on that record
+cairn link <slug> --to ACME-42 --rel supports              # --undo removes it
+cairn graph <slug|ref|anchor|uri> --depth 2
+```
+
+- **Kinds:** `fact` (default), `preference`, `decision`, `lesson`; `episode` is the dream's.
+  A claim of 280 characters or fewer needs no body.
+- **About** takes a URI, an anchor key, a slug or a task ref. URIs: `cos://<ledger>/<kind>/<id>`
+  (client, lead, project, subject, entry, member, meeting, document), `gh://<owner>/<repo>/issue|pull/<n>`,
+  `https://…`. Cairn keeps the link, never the record: amounts, quote and invoice states, tender
+  deadlines, lead stages, who presides and member lists are refused on a record's memory, and
+  personal data (e-mail, phone, IBAN, address) on anything about a person, an organisation or a
+  lead. Keep what you learned *working with* the record.
+- **Whose:** `--person me` (your own human's, written only by their key; the briefing shows it to
+  them alone), `--agent self`. Another system's key writes with `--source` and is never injected.
+- **Anchors:** `cairn anchor add <uri|key> --kind person|organisation|lead|project|system`; a person
+  by reference only, with no name.
+- **Recall order:** about-match, project, anchor, person or agent, instance; then kind, recency
+  and supersession; one hop of links. `cairn recall <ref>` is still the task recall.
+- **Forget** erases for real, history included: `cairn forget <slug> --confirm <slug>` for an entry
+  your key wrote. Prefer `unlearn --superseded-by` to correct. `forget --about <uri>` is the
+  erasure key's, when the record itself was erased.
+- **The dream** runs nightly as maintenance: episodes (`cairn day`), links, proposals. It decides
+  nothing: `cairn memory review`, then `accept|reject <id>`; a contradiction is a person's
+  (`--keep <slug>`), and the dreamer never accepts its own.
+
+
 ## Claims and liveness
 
 ```bash

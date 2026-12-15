@@ -82,6 +82,18 @@ knowledge on its files, each with why it was picked. `claim` prints the top of i
 it; "do not read that closure as permission for this" is the line you would not know to
 look for.
 
+## Remember more than tasks
+
+```bash
+cairn remember "<one-line claim>" --kind preference|decision|lesson --about <uri|anchor|ref>
+cairn recall "<question>" --about <uri>   # ranked memory, each line says why
+cairn about <uri|anchor|ref>             # everything held on one record
+```
+
+A record another system owns is linked by URI, never copied: no amounts, stages, deadlines,
+members or contact details in a memory about it. Your human's own preferences: `--person me`.
+Details: `reference.md`, memory.
+
 ## Before you stop
 
 Close what you finished (resolution, right `--kind`); `note --kind attempt` what failed;

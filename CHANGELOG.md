@@ -9,6 +9,61 @@ out under **Breaking** with what to do about it.
 
 ## [Unreleased]
 
+## [0.27.0] — 2026-12-15
+
+### Added
+
+- **A memory layer on top of knowledge.** An entry now has a `kind` (fact, preference, decision,
+  lesson, episode), a `state` (active, proposed, archived), an optional `source` and an expiry.
+  Entities grow into **anchors** with a kind (grouping, person, organisation, lead, project,
+  system) and an optional URI of a record another system owns (`cos://<ledger>/<kind>/<id>`,
+  `quarry://…`, `croft://…`, `gh://…`, `https://…`). Croft keeps only the link: it never holds
+  another system's record data and never calls another system; `cairn about` reads a record's
+  label with that system's own CLI and the caller's key.
+- **One typed link table** (`knowledge_links`: about, relates, supports, contradicts,
+  derived_from, supersedes, follows) to entries, tasks, Lab subjects, anchors, sessions and URIs.
+  `[[slug]]` references and bare task refs in a body are mirrored into it by trigger, outside code.
+- **Person and agent scopes.** `--person me` is your own preference, written only by your own key;
+  `--agent self` is this runtime's lesson. `cairn context` hands a session only its own person's
+  preferences, and never an entry another system (source `cairn-os`) wrote.
+- **`cairn recall "<query>"`** (and `GET /api/v1/memory/recall`, MCP `cairn_recall_memory`): full
+  text with the two arms, times scope (about 1.3, project 1.0, anchor 0.85, person or agent 0.8,
+  instance 0.6), kind weight, recency (lessons halve in 120 days, facts in 365; decisions,
+  preferences and verified facts do not decay) and the superseded penalty, then one hop of links.
+  Each line says why; `--budget` packs titles first. No embeddings. `cairn recall <ref>` is the
+  task recall it always was.
+- **`cairn remember`, `about`, `anchor add`, `anchors`, `link --to --rel`, `links`, `day`,
+  `memory review|accept|reject`, `graph`**, and the MCP tools `cairn_remember`, `cairn_about`,
+  `cairn_forget` and `cairn_graph`. `learn` works as before.
+- **Real erasure.** `cairn forget <slug> --confirm <slug>` (`DELETE /knowledge/{slug}?purge=1`)
+  removes the entry with its revisions, links, proposals, reads and its slug from every search's
+  returned list, logged without its words. `cairn forget --about <uri> --confirm <uri>` does it for
+  every memory about an erased record and its anchor, under a dedicated `erasure` key only (an
+  administrator approves it, like `maintenance`), and lists entries that still name the record in
+  their text for a person to read.
+- **The dream** (`cairn dream`, a nightly job at 03:30 under the maintenance key): the day's
+  episodes per project, links for orphans, and proposals (promote a learned line, supersede a
+  duplicate, archive a stale entry, flag a contradiction), within nightly caps. It merges and
+  archives nothing itself: another agent accepts merges within 20 a day, never the dreamer, and a
+  contradiction needs a person. Retention: proposals 30 days, episodes 180 days then folded into
+  their month, search text 180 days, reads 365 days.
+- **Refusals.** Personal data (e-mail, phone, IBAN, postal address) on anything about a person,
+  an organisation or a lead, and another system's record data (amounts, quote and invoice
+  states, tender deadlines, lead stages, who presides, member lists) on anything about a
+  `cos://` or `quarry://` record, are refused with where the data belongs. A person is anchored
+  by reference only, with no name.
+- **Pages:** `/knowledge/proposals` to settle what the dream proposed, a kind filter and chips on
+  `/knowledge`, and `/knowledge/graph?around=<slug|ref|anchor|URI>` for one thing's
+  neighbourhood, laid out by a pure function.
+
+### Migrations
+
+`094`–`097`: new columns with defaults and NOT VALID checks (validated by `095`), four new
+tables, the link mirror trigger with a one-off backfill of existing bodies, `memory_candidates`
+and `knowledge_erase`. No existing row changes meaning; an operator has nothing to do beyond
+`npm run db:migrate`. Scheduling the dream: `cairn setup --maintenance` or
+`node scripts/install-cron.mjs --only dream --install`.
+
 ## [0.26.3] — 2026-12-11
 
 ### Changed

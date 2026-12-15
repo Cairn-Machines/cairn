@@ -347,6 +347,45 @@ problem.
   API key, a token, a password assignment — is rejected with `secret_detected`, because
   everything written here is read back into agents' contexts.
 
+**Memory layer (0.27.0)**
+
+- **Kinds and states.** An entry is a `fact`, `preference`, `decision`, `lesson` or `episode`,
+  and `active`, `proposed` or `archived`. `cairn remember "<claim>" --kind …` writes one line
+  with no body; `learn` is unchanged.
+- **Anchors and URIs.** An entity can be an anchor of a kind (person, organisation, lead,
+  project, system) with the URI of a record another system owns:
+  `cos://<ledger>/<client|lead|project|subject|entry|member|meeting|document>/<id>`,
+  `quarry://<instance>/<kind>/<id>`, `croft://<instance>/<ref>`, `gh://<owner>/<repo>/<issue|pull>/<n>`
+  or `https://…`. The server keeps the link and never calls the other system; `cairn about <uri>`
+  reads the record's label with that system's CLI and the caller's own key. A person is
+  anchored by reference only, with no name.
+- **What stays out.** Personal data (e-mail, phone, IBAN, postal address) on anything about a
+  person, an organisation or a lead, and another system's record data (amounts, quote and
+  invoice states, tender deadlines, lead stages, who presides, member lists) on anything about
+  a `cos://` or `quarry://` record, are refused with where the data belongs.
+- **Scopes.** `--about` (records, anchors, entries, tasks), `--person me` (only your own; the
+  briefing shows your preferences to you alone), `--agent self`, project, entity, global.
+  Entries written by another system's key carry `source` and are never injected into a briefing.
+- **Typed links** (`about`, `relates`, `supports`, `contradicts`, `derived_from`, `supersedes`,
+  `follows`) to entries, tasks, Lab subjects, anchors, sessions and URIs. `[[slug]]` references
+  and task refs in a body are kept in the same table by a trigger.
+- **`cairn recall "<query>"`** ranks by full text, then scope (about 1.3, project 1.0, anchor 0.85,
+  person or agent 0.8, instance 0.6), kind, recency (lessons halve in 120 days, facts in 365;
+  decisions, preferences and verified facts do not decay) and supersession, with one hop of
+  links. No embeddings. Every line says why; `--budget` packs titles first.
+- **Erasure is real.** `cairn forget <slug> --confirm <slug>` removes the entry, its history,
+  links, proposals, reads and its slug from past searches. `cairn forget --about <uri>` does it for
+  every memory about an erased record, under a dedicated `erasure` key an administrator approves,
+  and lists the entries that still name it in their text for a person to read.
+- **The dream** (nightly, below) writes the day's episodes (`cairn day`), links orphans and
+  proposes: keep a learned line, replace a duplicate, archive a stale entry, flag a
+  contradiction. It decides nothing. Another agent may accept merges, 20 a day, never the
+  dreamer; a contradiction needs a person (`cairn memory review`, `/knowledge/proposals`).
+  Retention: proposals 30 days, day episodes 180 days then folded into their month, search
+  text 180 days, reads 365 days.
+- **`/knowledge/graph?around=<slug|ref|anchor|uri>`** draws one thing's neighbourhood, and
+  `cairn graph` prints it.
+
 **Coordination**
 
 - A claim / heartbeat / checkpoint protocol so several agents can work one backlog without
@@ -744,7 +783,7 @@ never detected: `hermes` on PATH gets a line saying how to add it
 | cli | `cairn` | `~/.local/bin/cairn` | — | `rm ~/.local/bin/cairn` |
 | skill | the Cairn skill, per runtime set up | `~/.claude/skills/cairn`, `~/.agents/skills/cairn`, `$CLAWD_HOME/skills/cairn` | `--no-skill` | `rm -r` the folder |
 | hooks | tagged hook entries, per runtime set up; the Herdr pane-title plugin when `herdr` is on PATH | `~/.claude/settings.json`, `~/.codex/hooks.json`, OpenClaw's hook link, `hermes config` if named; `~/.cairn/hooks` | `--no-hooks`, `--no-herdr` | delete the entries naming `~/.cairn/hooks`; `herdr plugin unlink cairn.pane-title` |
-| jobs | `agent-files` (below); `reconcile` and `vitals` with `--maintenance`; `openclaw-sessions` with OpenClaw | a LaunchAgent on macOS, root's or your crontab on Linux | `--no-jobs` | `node ~/.cairn/releases/<version>/scripts/install-cron.mjs --remove --only agent-files` |
+| jobs | `agent-files` (below); `reconcile`, `vitals` and `dream` with `--maintenance`; `openclaw-sessions` with OpenClaw | a LaunchAgent on macOS, root's or your crontab on Linux | `--no-jobs` | `node ~/.cairn/releases/<version>/scripts/install-cron.mjs --remove --only agent-files` |
 
 Setup places **the release your instances serve**, not the release of the CLI running it: when
 a server is ahead of this CLI, it downloads that release and continues with its CLI. It also
@@ -1296,8 +1335,8 @@ never install one because a plausible directory exists.
 
 Cairn works with none of these. They are the difference between a tracker that notices its
 own problems and one that waits to be asked, and each is independent: install none, some,
-or all. [`cairn setup`](#connect-a-machine) installs `agent-files`, and `reconcile` and
-`vitals` too with `--maintenance`; the installer below is for the rest, or for doing it by
+or all. [`cairn setup`](#connect-a-machine) installs `agent-files`, and `reconcile`,
+`vitals` and `dream` too with `--maintenance`; the installer below is for the rest, or for doing it by
 hand.
 
 ```bash
@@ -1342,6 +1381,7 @@ places reports the same findings twice.
 | `vitals` (daily) | Asks whether the memory is still being written and read, and reports **only** when something looks wrong. Once per instance on a machine with several |
 | `agent-files` (hourly on Linux, and on every deploy; on macOS every 15 minutes and at load) | Repairs the skill, CLI and hooks wherever a runtime is reading a stale copy, from the release the instance reports (`--source release`) or a checkout `cairn setup` was run from |
 | `openclaw-sessions` (30 min) | OpenClaw has no session-end event, so its transcripts are swept instead of waiting to be handed over |
+| `dream` (03:30) | The memory's nightly pass for yesterday under the `maintenance` key: episodes, links and proposals within caps, then retention. A small model reads the server's plan with no tools (`CAIRN_DREAM_MODEL`, default Haiku); with none, rules that only propose. `cairn dream --dry-run` prints the night without applying it. Once per instance on a machine with several |
 
 Host-specific paths come from the environment, because a machine's layout does not belong
 in this repository: `CAIRN_CLI_PATH`, `CAIRN_NODE_PATH`, `CAIRN_LOG_DIR`,
