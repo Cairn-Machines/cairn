@@ -1,0 +1,96 @@
+import Link from 'next/link'
+import { layoutAround, type AroundEdge, type AroundNode } from '@/lib/memory-graph-layout'
+
+/**
+ * One thing's neighbourhood, drawn on the server from a pure layout: rings by
+ * distance, coloured by what each node is. No canvas and no physics, so it is
+ * the same picture every time and reads at 390 as at 1440.
+ */
+
+const TONE: Record<string, string> = {
+  memory: 'var(--accent)',
+  anchor: 'var(--status-in-review)',
+  task: 'var(--status-doing, var(--fg-muted))',
+  subject: 'var(--status-todo, var(--fg-muted))',
+  project: 'var(--fg-muted)',
+  session: 'var(--fg-subtle)',
+  uri: 'var(--danger)',
+}
+
+const KIND_TONE: Record<string, string> = {
+  preference: 'var(--status-in-review)',
+  decision: 'var(--danger)',
+  lesson: 'var(--status-doing, var(--accent))',
+  episode: 'var(--fg-subtle)',
+}
+
+const hrefOf = (id: string) => {
+  const [prefix, ...rest] = id.split(':')
+  const value = rest.join(':')
+  if (prefix === 'k') return `/knowledge/${value}`
+  if (prefix === 't') {
+    const m = /^([A-Za-z0-9]+)-(\d+)$/.exec(value)
+    return m ? `/projects/${m[1]}/tasks/${m[2]}` : null
+  }
+  return `/knowledge/graph?around=${encodeURIComponent(value)}`
+}
+
+export const AroundView = ({
+  centre,
+  nodes,
+  edges,
+}: {
+  centre: string
+  nodes: AroundNode[]
+  edges: AroundEdge[]
+}) => {
+  const { placed, extent } = layoutAround(centre, nodes, edges)
+  const at = new Map(placed.map((p) => [p.id, p]))
+  const types = [...new Set(placed.map((p) => p.type))].sort()
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <ul className="flex shrink-0 flex-wrap gap-x-3 gap-y-1 px-3 py-2 text-meta md:px-4" aria-label="Node types">
+        {types.map((type) => (
+          <li key={type} className="text-fg-muted flex items-center gap-1.5">
+            <span className="size-[0.5rem] rounded-full" style={{ backgroundColor: TONE[type] ?? 'var(--fg-muted)' }} aria-hidden />
+            {type}
+          </li>
+        ))}
+      </ul>
+      <svg
+        role="img"
+        aria-label={`${placed.length} nodes and ${edges.length} links around this`}
+        viewBox={`${-extent} ${-extent} ${extent * 2} ${extent * 2}`}
+        className="min-h-0 w-full flex-1"
+        preserveAspectRatio="xMidYMid meet"
+      >
+        {edges.map((e) => {
+          const a = at.get(e.from)
+          const b = at.get(e.to)
+          if (!a || !b) return null
+          return (
+            <g key={`${e.from}|${e.rel}|${e.to}`}>
+              <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="var(--border-strong, var(--border))" strokeWidth={1.2}
+                strokeDasharray={e.rel === 'contradicts' ? '4 3' : undefined} />
+              <title>{e.rel}</title>
+            </g>
+          )
+        })}
+        {placed.map((p) => {
+          const href = hrefOf(p.id)
+          const fill = p.type === 'memory' && p.kind ? (KIND_TONE[p.kind] ?? TONE.memory) : (TONE[p.type] ?? 'var(--fg-muted)')
+          const dot = (
+            <g transform={`translate(${p.x} ${p.y})`}>
+              <circle r={p.id === centre ? 11 : 7} fill={fill} stroke="var(--surface)" strokeWidth={2} />
+              <text y={p.id === centre ? 26 : 20} textAnchor="middle" className="fill-[var(--fg-muted)]" style={{ fontSize: 11 }}>
+                {p.label.length > 28 ? `${p.label.slice(0, 27)}…` : p.label}
+              </text>
+              <title>{`${p.type}${p.kind ? ` · ${p.kind}` : ''}: ${p.label}`}</title>
+            </g>
+          )
+          return href ? <Link key={p.id} href={href}>{dot}</Link> : <g key={p.id}>{dot}</g>
+        })}
+      </svg>
+    </div>
+  )
+}

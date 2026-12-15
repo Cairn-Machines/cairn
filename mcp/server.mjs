@@ -395,6 +395,98 @@ const TOOLS = [
     run: () => ['entities'],
   },
   {
+    name: 'cairn_remember',
+    description:
+      'Remember one short claim (0.27.0): a fact, a preference, a decision or a lesson, with no ' +
+      'body needed. Say what it is about (a URI such as cos://<ledger>/client/<id>, an anchor key, a ' +
+      'slug or a task ref) or whose it is (person "me" for your human\'s own preference, agent ' +
+      '"self" for this runtime). Personal data and other systems\' records (amounts, quote and ' +
+      'invoice states, stages, deadlines, members) are refused: keep a link to the record instead.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        claim: { type: 'string', description: 'The claim, 280 characters or fewer without a body.' },
+        kind: { type: 'string', enum: ['fact', 'preference', 'decision', 'lesson'] },
+        about: { type: 'array', items: { type: 'string' }, description: 'URIs, anchors, slugs or task refs.' },
+        person: { type: 'string', description: '"me": your own human only.' },
+        agent: { type: 'string', description: '"self": this runtime only.' },
+        project: { type: 'string' },
+        body: { type: 'string', description: 'Optional markdown: how it was found.' },
+        expires: { type: 'string', description: 'YYYY-MM-DD, for something true only until then.' },
+      },
+      required: ['claim'],
+    },
+    run: (a) => [
+      'remember', a.claim,
+      ...(a.kind ? ['--kind', a.kind] : []),
+      ...(slugList(a.about).length ? ['--about', slugList(a.about).join(',')] : []),
+      ...(a.person ? ['--person', a.person] : []),
+      ...(a.agent ? ['--agent', a.agent] : []),
+      ...(a.project ? ['--project', a.project] : []),
+      ...(a.body ? ['--body', a.body] : []),
+      ...(a.expires ? ['--expires', a.expires] : []),
+    ],
+  },
+  {
+    name: 'cairn_recall_memory',
+    description:
+      'Ranked memory for a question or a record: full text, then what is about the record ahead ' +
+      'of the project, anchors, people and the whole instance, kind and recency, and one hop of ' +
+      'links. Every line says why. Use it before acting on a client, a lead or a subsystem.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string' },
+        about: { type: 'string', description: 'A URI, anchor, slug or task ref.' },
+        kinds: { type: 'array', items: { type: 'string' } },
+        budget: { type: 'number', description: 'Characters to spend; titles first, then bodies.' },
+        limit: { type: 'number' },
+      },
+    },
+    run: (a) => [
+      'recall', ...(a.query ? [a.query] : []),
+      ...(a.about ? ['--about', a.about] : []),
+      ...(slugList(a.kinds).length ? ['--kinds', slugList(a.kinds).join(',')] : []),
+      ...(a.budget !== undefined ? ['--budget', String(a.budget)] : []),
+      ...(a.limit !== undefined ? ['--limit', String(a.limit)] : []),
+    ],
+  },
+  {
+    name: 'cairn_about',
+    description:
+      'Everything held on one record or anchor: the memories about it, the tasks that name it, ' +
+      'the subjects. A gh:// label is read with gh; a cos:// label only under a Cairn OS key, otherwise the bare URI.',
+    inputSchema: {
+      type: 'object',
+      properties: { target: { type: 'string', description: 'A URI, anchor key, slug or task ref.' } },
+      required: ['target'],
+    },
+    run: (a) => ['about', a.target],
+  },
+  {
+    name: 'cairn_forget',
+    description:
+      'Erase one memory for real: the entry, its history, links and reads. Only one your own key ' +
+      'wrote (a person may erase any). To correct or replace a memory use cairn_unlearn instead, ' +
+      'which keeps the history. Erasing everything about a record is the erasure key\'s, by CLI only.',
+    inputSchema: {
+      type: 'object',
+      properties: { slug: { type: 'string' } },
+      required: ['slug'],
+    },
+    run: (a) => ['forget', a.slug, '--confirm', a.slug],
+  },
+  {
+    name: 'cairn_graph',
+    description: 'The neighbourhood of one entry, task, anchor or URI: nodes and typed edges, one to three hops.',
+    inputSchema: {
+      type: 'object',
+      properties: { around: { type: 'string' }, depth: { type: 'number' } },
+      required: ['around'],
+    },
+    run: (a) => ['graph', a.around, ...(a.depth !== undefined ? ['--depth', String(a.depth)] : [])],
+  },
+  {
     name: 'cairn_list',
     description: 'List tasks in a project, optionally filtered.',
     inputSchema: {

@@ -5,9 +5,19 @@ const db = vi.hoisted(() => ({
   tasks: [] as Record<string, unknown>[],
   sessions: [] as Record<string, unknown>[],
   calls: [] as { table: string; filters: [string, unknown][]; limit: number | null }[],
+  isFilters: [] as [string, string, unknown][],
+  preferences: [] as { slug: string; title: string }[],
+  sql: [] as { text: string; params: unknown[] }[],
+  knowledgeFilters: [] as Record<string, unknown>[],
 }))
 
 vi.mock('@/lib/db/client', () => ({
+  pool: () => ({
+    query: async (text: string, params: unknown[]) => {
+      db.sql.push({ text, params })
+      return { rows: db.preferences }
+    },
+  }),
   admin: () => ({
     from: (table: string) => {
       const filters: [string, unknown][] = []
@@ -19,6 +29,8 @@ vi.mock('@/lib/db/client', () => ({
         in: (column: string, value: unknown) => { filters.push([column, value]); return query },
         not: () => query,
         lt: () => query,
+        // Recorded apart from the eq/in filters, which several tests read whole.
+        is: (column: string, value: unknown) => { db.isFilters.push([table, column, value]); return query },
         order: (column: string, options?: { ascending?: boolean }) => {
           order = { column, ascending: options?.ascending !== false }
           return query
@@ -55,7 +67,12 @@ vi.mock('./project-keys', () => ({
   formerKeysByProject: async () => new Map(),
   formerRefsOf: () => [],
 }))
-vi.mock('./knowledge', () => ({ listKnowledge: async () => [] }))
+vi.mock('./knowledge', () => ({
+  listKnowledge: async (_user: string, filters: Record<string, unknown>) => {
+    db.knowledgeFilters.push(filters)
+    return []
+  },
+}))
 vi.mock('./staleness', () => ({ stalenessFor: async () => new Map() }))
 vi.mock('./people', () => ({
   peopleByIds: async (ids: string[]) =>
@@ -83,7 +100,35 @@ const session = (project: string, cwd: string, endedAt: string | null, updatedAt
   request: `${project} request`, next_steps: null, agent_id: 'agent',
 })
 
-beforeEach(() => { db.tasks = []; db.sessions = []; db.calls = [] })
+beforeEach(() => { db.isFilters = []; db.tasks = []; db.sessions = []; db.calls = []; db.preferences = []; db.sql = []; db.knowledgeFilters = [] })
+
+describe('what a session is handed from memory (0.27.0, C10)', () => {
+  it("carries the caller's own preferences, and only theirs", async () => {
+    db.preferences = [{ slug: 'cal-headless-browsers', title: 'Browser checks always run headless' }]
+    const context = await buildContext(actor, { project: 'MES' })
+    expect(context.preferences).toEqual(db.preferences)
+    const query = db.sql.find((q) => q.text.includes('knowledge_people'))
+    expect(query?.params[0]).toBe('user')
+    expect(query?.text).toContain("kind = 'preference'")
+    // Written here, and last written by them: another user's edit stops it being injected.
+    expect(query?.text).toContain('k.source is null')
+    expect(query?.text).toContain('k.last_writer_user_id = $1')
+    expect(query?.text).toContain("state = 'active'")
+  })
+
+  it('never lists an episode or an entry Cairn OS wrote among what is known here', async () => {
+    await buildContext(actor, { project: 'MES' })
+    expect(db.knowledgeFilters[0]).toMatchObject({ excludeSources: ['cairn-os'], unexpired: true })
+    expect(db.knowledgeFilters[0]?.kinds).not.toContain('episode')
+  })
+})
+
+describe("Cairn OS's sessions", () => {
+  it('never takes the last session from one Cairn OS ran', async () => {
+    await buildContext(actor, { cwd: '/repo' })
+    expect(db.isFilters).toContainEqual(['sessions', 'memory_source', null])
+  })
+})
 
 describe('context project scope', () => {
   it('keeps the default cross-project held work and stale claims', async () => {

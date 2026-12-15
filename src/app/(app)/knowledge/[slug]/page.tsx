@@ -16,7 +16,9 @@ import {
 import { listEntities } from '@/lib/api/entities'
 import { COUNTED, RECALL_WINDOW_DAYS, recallCounts } from '@/lib/api/knowledge-use'
 import { MobileNavButton } from '@/components/mobile-nav-context'
+import { anchorsOf, linksOf } from '@/lib/api/memory'
 import { KnowledgeDetail } from './knowledge-detail'
+import { MemoryFacts } from './memory-facts'
 
 export const dynamic = 'force-dynamic'
 
@@ -45,7 +47,7 @@ const KnowledgeDetailPage = async ({ params }: { params: Promise<{ slug: string 
 
   const firstProject = (row.projects ?? [])[0]
 
-  const [projects, entities, others, supersededMap, suggested, learnedOn, history, use] = await Promise.all([
+  const [projects, entities, others, supersededMap, suggested, learnedOn, history, use, links, anchors] = await Promise.all([
     listProjects(user.id),
     listEntities(user.id),
     // Only for the label suggestions now. The supersede picker used to be fed
@@ -63,6 +65,9 @@ const KnowledgeDetailPage = async ({ params }: { params: Promise<{ slug: string 
     knowledgeRevisions(user.id, slug),
     // How often it is actually handed to anyone (CAIRN-270).
     recallCounts([row.id]),
+    // The memory layer's view of it (0.27.0): typed links both ways, and anchors.
+    linksOf(slug),
+    anchorsOf(row.id),
   ])
 
   return (
@@ -120,6 +125,15 @@ const KnowledgeDetailPage = async ({ params }: { params: Promise<{ slug: string 
           allEntities={entities.map((e) => ({ key: e.key, title: e.title }))}
           allLabels={[...new Set(others.flatMap((o) => o.labels))].sort()}
           suggestedEntities={suggested}
+        />
+        <MemoryFacts
+          slug={slug}
+          kind={row.kind ?? 'fact'}
+          state={row.state ?? 'active'}
+          source={row.source ?? null}
+          expiresAt={row.expires_at ?? null}
+          anchors={anchors}
+          links={links?.links ?? []}
         />
       </div>
     </div>

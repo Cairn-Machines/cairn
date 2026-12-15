@@ -3,7 +3,7 @@ import { redirect } from 'next/navigation'
 import { currentUser } from '@/lib/data'
 import { headers } from 'next/headers'
 import { clientAddress } from '@/lib/api/client-address'
-import { findConnectRequestByUserCode, normalizeUserCode, PRIVILEGED_RUNTIMES } from '@/lib/api/connect'
+import { findConnectRequestByUserCode, isPrivilegedRuntime, normalizeUserCode } from '@/lib/api/connect'
 import { MobileNavButton } from '@/components/mobile-nav-context'
 import { ConnectApproval, type ConnectView } from './connect-approval'
 import { loginRedirectTarget } from '@/lib/auth/login-redirect-server'
@@ -54,7 +54,7 @@ const ConnectPage = async ({ params }: { params: Promise<{ code: string }> }) =>
                   // from where you are.
                   sameAddress: request.client_address === clientAddress(await headers()),
                   expiresAt: request.expires_at,
-                  privileged: request.runtimes.filter((runtime) => PRIVILEGED_RUNTIMES.has(runtime)),
+                  privileged: request.runtimes.filter((runtime) => isPrivilegedRuntime(runtime)),
                   isAdmin: user.role === 'admin',
                 }
 

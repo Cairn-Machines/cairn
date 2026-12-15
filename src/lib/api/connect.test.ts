@@ -22,6 +22,7 @@ import {
   createConnectRequest,
   denyConnectRequest,
   findConnectRequestByUserCode,
+  isPrivilegedRuntime,
   normalizeUserCode,
   pollConnectRequest,
   POLL_INTERVAL_SECONDS,
@@ -158,6 +159,24 @@ describe('approveConnectRequest', () => {
       approveConnectRequest('BCDF-2345', { runtimes: ['maintenance'], approvedBy: 'user-1', approverRole: 'member' }),
     ).rejects.toMatchObject({ code: 'forbidden_runtime' })
     expect(mocks.query).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses an erasure key to a member — it erases every memory tied to a record', async () => {
+    mocks.query.mockResolvedValueOnce({ rows: [{ ...pendingRow, runtimes: ['erasure'] }] })
+
+    await expect(
+      approveConnectRequest('BCDF-2345', { runtimes: ['erasure'], approvedBy: 'user-1', approverRole: 'member' }),
+    ).rejects.toMatchObject({ code: 'forbidden_runtime' })
+  })
+
+  it("refuses Cairn OS's own runtimes to a member — their key marks writes as Cairn OS's and reads its records", async () => {
+    mocks.query.mockResolvedValueOnce({ rows: [{ ...pendingRow, runtimes: ['cairn-speak'] }] })
+    await expect(
+      approveConnectRequest('BCDF-2345', { runtimes: ['cairn-speak'], approvedBy: 'user-1', approverRole: 'member' }),
+    ).rejects.toMatchObject({ code: 'forbidden_runtime' })
+    expect(isPrivilegedRuntime('cairn')).toBe(true)
+    expect(isPrivilegedRuntime('cairnish')).toBe(false)
+    expect(isPrivilegedRuntime('claude-code')).toBe(false)
   })
 
   it('lets an administrator approve a maintenance key', async () => {

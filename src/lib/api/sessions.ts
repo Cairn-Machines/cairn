@@ -8,6 +8,7 @@ import { recordFiles } from './files'
 import { normalizeDatabaseValue, pool } from '@/lib/db/client'
 import { AUTO_CHECKPOINT_MARKER, UNTOUCHED_CHECKPOINT_PREFIX, isAutoCheckpoint } from '@/lib/checkpoint-origin'
 import { redactSecrets, type SecretHit } from '@/lib/secrets'
+import { memorySourceOf } from './memory-access'
 
 /**
  * Sessions: the episodic record, checkpointed during and written at the end of one.
@@ -327,6 +328,8 @@ export const upsertSession = async (actor: Actor, raw: SessionUpsert) => {
 
   const row = {
     owner_user_id: actor.userId,
+    // A Cairn OS key's session is outside text to the dream (B3).
+    memory_source: memorySourceOf(actor),
     external_id: input.externalId,
     platform_source: input.platformSource,
     // Hooks may report the runtime name, but the authenticated key owns the

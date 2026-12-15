@@ -12,6 +12,8 @@ import {
 import { knowledgeCreate, slugify } from '@/schemas/knowledge'
 import { liveProjectKey } from '@/lib/api/project-keys'
 import { COUNTED, RECALL_WINDOW_DAYS, recallCounts, unusedKnowledge, unusedWindow } from '@/lib/api/knowledge-use'
+import { MemoryRefusal, prepareMemory } from '@/lib/api/memory'
+import { MEMORY_KINDS, MEMORY_STATES } from '@/schemas/memory'
 
 export const dynamic = 'force-dynamic'
 
@@ -23,6 +25,10 @@ const listQuery = z.object({
   limit: z.coerce.number().int().min(1).max(200).default(50),
   /** Instead of a list: current entries nobody was given in this many days (CAIRN-270). */
   unused: z.coerce.number().int().min(1).max(365).optional(),
+  /** One kind of memory (0.27.0). */
+  kind: z.enum(MEMORY_KINDS).optional(),
+  /** Which state to list; active unless asked. */
+  state: z.enum(MEMORY_STATES).optional(),
 })
 
 /**
@@ -35,7 +41,7 @@ export const GET = route({
     const parsed = listQuery.safeParse(Object.fromEntries(url.searchParams))
     if (!parsed.success) return fail('validation_failed', 'Bad filters.', { issues: parsed.error.issues })
 
-    const { entity, label, superseded, limit, unused } = parsed.data
+    const { entity, label, superseded, limit, unused, kind, state } = parsed.data
 
     if (unused !== undefined) {
       const [results, window] = await Promise.all([unusedKnowledge(unused, limit), unusedWindow(unused)])
@@ -58,6 +64,8 @@ export const GET = route({
         label,
         limit,
         includeSuperseded: superseded,
+        ...(kind ? { kinds: [kind] } : {}),
+        ...(state ? { states: [state] } : {}),
       })
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Could not read that.'
@@ -85,6 +93,10 @@ export const GET = route({
               : 'global',
         verified: Boolean(r.verified_at),
         superseded: Boolean(r.superseded_by),
+        kind: r.kind ?? 'fact',
+        state: r.state ?? 'active',
+        ...(r.source ? { source: r.source } : {}),
+        ...((r.about ?? []).length > 0 ? { about: r.about } : {}),
         updatedAt: r.updated_at,
         tokens: Math.ceil((r.body?.length ?? 0) / 4),
         // Searches that returned it plus direct reads, in the window.
@@ -146,6 +158,14 @@ export const POST = route({
   schema: knowledgeCreate,
   secretFields: ['title', 'body'],
   handler: async ({ actor, body }) => {
+    let prepared
+    try {
+      prepared = await prepareMemory(actor, body)
+    } catch (error) {
+      if (error instanceof MemoryRefusal) return fail(error.code, error.message)
+      throw error
+    }
+
     let warnings: string[] = []
     if (body.body.includes('[[')) {
       const report = await referenceCheck(body.body, body.slug ?? slugify(body.title))
@@ -163,7 +183,7 @@ export const POST = route({
     }
 
     try {
-      const row = await createKnowledge(actor, body)
+      const row = await createKnowledge(actor, body, prepared.extras)
       const similar = row ? await similarKnowledge(actor.userId, row.title, row.slug) : []
       // Accepted, and still said out loud: a reference to something nobody has
       // written is recorded, never silent.

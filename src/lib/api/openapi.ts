@@ -14,6 +14,7 @@ import { knowledgeCreate, knowledgeUpdate } from '@/schemas/knowledge'
 import { sessionUpsert } from '@/schemas/session'
 import { projectHandoffFields } from './lab-schemas'
 import { handoffShape, labPaths, taskSubjectShape } from './openapi-lab'
+import { memoryPaths } from './openapi-memory'
 
 /**
  * The spec is generated from the same Zod schemas the routes validate with,
@@ -1199,7 +1200,13 @@ export const openapiSpec = () => ({
           'afterwards. One naming an entry that does not exist while a near-named one does ' +
           'is refused with the slug it probably meant; one naming nothing close is recorded ' +
           'with a `warning`. `allowUnresolvedRefs` records the refused case anyway, for the ' +
-          'fact that genuinely has not been written yet.',
+          'fact that genuinely has not been written yet.\n\n' +
+          'Memory (0.27.0): `kind` (fact, preference, decision, lesson), `about` (URIs, anchors, slugs, task refs: ' +
+          'links of rel `about`), `people: ["me"]` (only the caller\'s own person), `agents: ["self"]`, `source` and ' +
+          '`expiresAt`. With a kind, a claim of 280 characters or fewer needs no body. Refused: personal data on ' +
+          'anything about a person, an organisation or a lead, and another system\'s record data (amounts, quote and ' +
+          'invoice states, tender deadlines, lead stages, who presides, member lists) on anything about a cos:// or ' +
+          'quarry:// record.',
         requestBody: body(json(knowledgeCreate)),
         responses: {
           '201': okResponse('Recorded.', knowledgeEntry),
@@ -1254,8 +1261,18 @@ export const openapiSpec = () => ({
           '`referrers` / `referrerCount` carry them. PATCH `supersededBy` instead, so the ' +
           'references still land on a page that points onward, or fix the referrers. ' +
           '`?allowUnresolvedRefs=true` deletes anyway.',
-        parameters: [{ name: 'allowUnresolvedRefs', in: 'query', schema: { type: 'boolean' } }],
-        responses: { '200': okResponse('Deleted.'), '404': errorResponse, '409': errorResponse },
+        parameters: [
+          { name: 'allowUnresolvedRefs', in: 'query', schema: { type: 'boolean' } },
+          {
+            name: 'purge', in: 'query', schema: { type: 'boolean' },
+            description:
+              'Erase it for real (`cairn forget`): the row, its revisions, links, proposals, the reads by its slug ' +
+              'and the slug in every search\'s returned list, logged without its words. A person, the erasure key, ' +
+              'or the agent key that wrote it.',
+          },
+          { name: 'reason', in: 'query', schema: { type: 'string' } },
+        ],
+        responses: { '200': okResponse('Deleted.'), '403': errorResponse, '404': errorResponse, '409': errorResponse },
       },
     },
     '/tasks/{ref}/recall': {
@@ -1314,7 +1331,14 @@ export const openapiSpec = () => ({
           'belongs to more than one at a time and a fact can be true of it for either reason.',
         responses: { '200': okResponse('Entities and their projects.') },
       },
-      post: { summary: 'Create one', responses: { '201': okResponse('Created.'), '409': errorResponse } },
+      post: {
+        summary: 'Create one, or an anchor',
+        description:
+          'An anchor is an entity with a `kind` (grouping, person, organisation, lead, project, system) and an optional ' +
+          '`ref`: the URI of a record another system owns. The key is derived from the ref when not given. A person ' +
+          'is anchored by reference only, with no name; personal data is refused on person, organisation and lead anchors.',
+        responses: { '201': okResponse('Created.'), '400': errorResponse, '409': errorResponse },
+      },
       patch: {
         summary: 'Add or remove projects',
         description:
@@ -1822,6 +1846,7 @@ export const openapiSpec = () => ({
       },
     },
     ...labPaths({ json, body, okResponse, errorResponse }),
+    ...memoryPaths({ json, body, okResponse, errorResponse }),
   }),
   'x-resolution-kinds': [...RESOLUTION_KINDS],
 })

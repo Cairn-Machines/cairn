@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { ACTOR_TYPES } from './task'
+import { memoryWriteFields } from './memory'
 
 /**
  * Knowledge is what we know; a task is what we did. The vocabulary is
@@ -83,10 +84,19 @@ const knowledgeBody = z
     message: 'A fact needs a body: what it means and how it was found. Pass it with --body (or --body - for stdin).',
   })
 
+/**
+ * The body a memory may go without (0.27.0): `remember` takes a short claim on
+ * its own, because "Cal: browser checks always headless" needs no paragraph.
+ * `learn` sends no kind, so a fact filed the old way still needs its body.
+ */
+export const SHORT_CLAIM = 280
+
+const optionalBody = z.string().max(100_000).default('')
+
 export const knowledgeCreate = z.object({
   slug: knowledgeSlug.optional(),
   title: z.string().min(1).max(300),
-  body: knowledgeBody,
+  body: optionalBody,
   labels: z.array(z.string().min(1).max(40)).max(20).default([]),
   projects: z.array(z.string().min(1).max(10)).max(20).default([]),
   /** Groupings this is true of — a business, a stack, a subsystem. */
@@ -108,6 +118,17 @@ export const knowledgeCreate = z.object({
    * than a default nobody noticed.
    */
   allowUnresolvedRefs: z.boolean().optional(),
+  ...memoryWriteFields,
+}).superRefine((value, ctx) => {
+  if (value.body.trim().length > 0) return
+  if (value.kind && value.title.length <= SHORT_CLAIM) return
+  ctx.addIssue({
+    code: 'custom',
+    path: ['body'],
+    message: value.kind
+      ? `A claim longer than ${SHORT_CLAIM} characters needs a body: say it short in the title and explain below.`
+      : 'A fact needs a body: what it means and how it was found. Pass it with --body (or --body - for stdin).',
+  })
 })
 
 /**
@@ -128,6 +149,7 @@ export const knowledgeUpdate = z.object({
   files: z.array(z.string().min(1).max(500)).max(50).optional(),
   /** Why the entry changed. Kept on the revision the edit produces. */
   reason: z.string().min(1).max(500).optional(),
+  ...memoryWriteFields,
 })
 
 export const actorType = z.enum(ACTOR_TYPES)

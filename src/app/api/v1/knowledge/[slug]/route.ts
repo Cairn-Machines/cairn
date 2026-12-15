@@ -1,7 +1,7 @@
 import { route } from '@/lib/api/handler'
 import { recordActivity } from '@/lib/api/activity'
 import { ok, fail } from '@/lib/api/response'
-import { deleteKnowledge, getKnowledge, updateKnowledge } from '@/lib/api/knowledge'
+import { deleteKnowledge, getKnowledge, guardPersonScope, updateKnowledge } from '@/lib/api/knowledge'
 import {
   checkReferences,
   deletionRefusal,
@@ -12,6 +12,7 @@ import {
 } from '@/lib/api/knowledge-graph'
 import { recordKnowledgeRead } from '@/lib/api/search-events'
 import { knowledgeUpdate } from '@/schemas/knowledge'
+import { forgetKnowledge, MemoryRefusal, prepareMemory, type MemoryWrite } from '@/lib/api/memory'
 
 export const dynamic = 'force-dynamic'
 
@@ -90,8 +91,23 @@ export const PATCH = route<Params, unknown>({
       warnings = referenceWarnings(report)
     }
 
+    // Memory fields, and any change of words on a memory about something,
+    // are checked before anything is written (0.27.0).
+    const memory = body as MemoryWrite
+    let extras = {}
+    if (['title', 'body', 'kind', 'about', 'people', 'agents', 'entities', 'projects', 'expiresAt'].some((k) => (memory as Record<string, unknown>)[k] !== undefined)) {
+      try {
+        const existing = await getKnowledge(actor.userId, params.slug)
+        if (!existing) return fail('not_found', `No knowledge "${params.slug}".`)
+        extras = (await prepareMemory(actor, memory, existing)).extras
+      } catch (error) {
+        if (error instanceof MemoryRefusal) return fail(error.code, error.message)
+        throw error
+      }
+    }
+
     try {
-      const row = await updateKnowledge(actor, params.slug, body as never)
+      const row = await updateKnowledge(actor, params.slug, body as never, extras)
       if (!row) return fail('not_found', `No knowledge "${params.slug}".`)
       return ok(warnings.length > 0 ? { ...row, warnings } : row)
     } catch (error) {
@@ -110,8 +126,26 @@ export const PATCH = route<Params, unknown>({
 const allowsDangling = (url: URL): boolean =>
   ['1', 'true'].includes(url.searchParams.get('allowUnresolvedRefs')?.trim().toLowerCase() ?? '')
 
+/**
+ * `?purge=1` is `cairn forget`: the entry and every trace keyed by it are
+ * erased (revisions, links, reads, returned slugs), logged without its words.
+ * A plain DELETE stays `unlearn`: "it was wrong".
+ */
+const purging = (url: URL): boolean => ['1', 'true'].includes(url.searchParams.get('purge')?.trim().toLowerCase() ?? '')
+
 export const DELETE = route<Params>({
   handler: async ({ actor, params, url }) => {
+    if (purging(url)) {
+      try {
+        const gone = await forgetKnowledge(actor, params.slug)
+        if (!gone) return fail('not_found', `No knowledge "${params.slug}".`)
+        return ok(gone)
+      } catch (error) {
+        if (error instanceof MemoryRefusal) return fail(error.code, error.message)
+        throw error
+      }
+    }
+
     // Read before removing: the activity feed builds its knowledge rows from
     // the live table, so a deleted fact vanishes from the timeline as though
     // it had never been written. The title is the only part worth keeping and
@@ -134,6 +168,15 @@ export const DELETE = route<Params>({
       }
     }
 
+    // unlearn is a change like any other: someone's own memory is theirs to drop.
+    if (doomed) {
+      try {
+        await guardPersonScope(actor, doomed.id)
+      } catch (error) {
+        if (error instanceof MemoryRefusal) return fail(error.code, error.message)
+        throw error
+      }
+    }
     const gone = await deleteKnowledge(actor.userId, params.slug)
     if (!gone) return fail('not_found', `No knowledge "${params.slug}".`)
 

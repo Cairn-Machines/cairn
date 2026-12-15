@@ -245,8 +245,12 @@ const knowledgeFor = async (
        ) r
        join knowledge k on k.id = r.knowledge_id
       where k.superseded_by is null
+        -- What a session may be handed (0.27.0): live, written here, and nobody else's own.
+        and k.state = 'active' and k.kind <> 'episode' and k.source is null
+        and (k.expires_at is null or k.expires_at > now())
+        and not exists (select 1 from knowledge_people kpp where kpp.knowledge_id = k.id and kpp.user_id <> $4)
       group by k.id`,
-    [task.id, related, task.project_id],
+    [task.id, related, task.project_id, userId],
   )
 
   const found = new Map<string, { row: Record<string, unknown>; why: string[]; score: number }>()
@@ -264,8 +268,12 @@ const knowledgeFor = async (
     const { rows: hits } = await pool().query(
       `select id, slug, title, body, verified_at, created_at, source_task_id, source_session_id,
               source_session_ref
-         from knowledge where slug = any($1) and superseded_by is null`,
-      [bySlug],
+         from knowledge k where k.slug = any($1) and k.superseded_by is null
+        -- What a session may be handed (0.27.0): live, written here, and nobody else's own.
+        and k.state = 'active' and k.kind <> 'episode' and k.source is null
+        and (k.expires_at is null or k.expires_at > now())
+        and not exists (select 1 from knowledge_people kpp where kpp.knowledge_id = k.id and kpp.user_id <> $2)`,
+      [bySlug, userId],
     )
     for (const h of hits) {
       const rank = bySlug.indexOf(h.slug as string)

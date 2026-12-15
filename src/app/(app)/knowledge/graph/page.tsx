@@ -7,7 +7,13 @@ import { MobileNavButton } from '@/components/mobile-nav-context'
 import { BrandName } from '@/components/brand'
 import { currentUser } from '@/lib/data'
 import { knowledgeGraph } from '@/lib/api/knowledge-graph'
+import { memoryGraph } from '@/lib/api/memory-graph'
+import { MemoryRefusal } from '@/lib/api/memory'
+import { filterKinds } from '@/lib/memory-graph-layout'
+import { MEMORY_KINDS } from '@/schemas/memory'
+import { Button, Checkbox, Input, Select } from '@/components/ui/control'
 import { GraphView } from './graph-view'
+import { AroundView } from './around-view'
 
 export const dynamic = 'force-dynamic'
 
@@ -35,9 +41,80 @@ export const metadata: Metadata = { title: 'Knowledge map' }
  *
  * page-scroll-guard: fills the viewport on purpose
  */
-const KnowledgeGraphPage = async () => {
+/**
+ * The neighbourhood of one thing (0.27.0): memories, anchors, tasks, subjects
+ * and URIs around a slug, a ref, an anchor or a URI, with its own pure layout.
+ */
+const AroundPage = async ({ around, depth, kinds }: { around: string; depth: number; kinds: string[] }) => {
+  let graph: Awaited<ReturnType<typeof memoryGraph>> | null = null
+  let problem: string | null = null
+  try {
+    graph = await memoryGraph(around, depth)
+  } catch (error) {
+    if (!(error instanceof MemoryRefusal)) throw error
+    problem = error.message
+  }
+  const shown = graph?.centre ? filterKinds(graph.nodes, graph.edges, kinds, graph.centre) : null
+  return (
+    <div className="flex h-dvh flex-col overflow-hidden">
+      <LiveUpdates />
+      <header className="page-header border-border flex h-[2.75rem] shrink-0 items-center gap-1.5 border-b px-2.5 md:px-4 pr-live-status">
+        <MobileNavButton />
+        <Link href="/knowledge" className="text-fg-muted hover:text-fg text-ui">
+          Knowledge
+        </Link>
+        <ChevronRight size={13} className="text-fg-subtle" aria-hidden />
+        <Link href="/knowledge/graph" className="text-fg-muted hover:text-fg text-ui">
+          Map
+        </Link>
+        <ChevronRight size={13} className="text-fg-subtle" aria-hidden />
+        <h1 className="text-fg min-w-0 truncate text-ui">Around {graph?.around ?? around}</h1>
+      </header>
+      <form method="get" className="border-border/70 flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2 text-meta md:px-4">
+        <input type="hidden" name="around" value={around} />
+        <Select size="sm" name="depth" defaultValue={String(depth)} aria-label="Depth" className="max-w-[7rem]">
+          {[1, 2, 3].map((d) => <option key={d} value={d}>{d === 1 ? '1 hop' : `${d} hops`}</option>)}
+        </Select>
+        <fieldset className="flex flex-wrap items-center gap-3">
+          <legend className="sr-only">Memory kinds</legend>
+          {MEMORY_KINDS.map((k) => (
+            <Checkbox key={k} name="kinds" value={k} defaultChecked={kinds.length === 0 || kinds.includes(k)} label={k} />
+          ))}
+        </fieldset>
+        <Button size="sm" type="submit">Show</Button>
+        {shown ? (
+          <span className="text-fg-subtle ml-auto tabular-nums">
+            {shown.nodes.length} nodes · {shown.edges.length} links{graph?.truncated ? ' · cut at 300' : ''}
+          </span>
+        ) : null}
+      </form>
+      <div className="min-h-0 flex-1">
+        {problem || !graph || !shown ? (
+          <p className="text-fg-muted px-4 py-8 text-ui">{problem ?? 'Nothing to draw.'}</p>
+        ) : (
+          <AroundView centre={graph.centre!} nodes={shown.nodes} edges={shown.edges} />
+        )}
+      </div>
+    </div>
+  )
+}
+
+const KnowledgeGraphPage = async ({
+  searchParams,
+}: {
+  searchParams: Promise<{ around?: string; depth?: string; kinds?: string | string[] }>
+}) => {
   const user = await currentUser()
   if (!user) redirect('/login')
+
+  const params = await searchParams
+  const around = params.around?.trim()
+  if (around) {
+    const depth = Math.min(Math.max(Number(params.depth) || 1, 1), 3)
+    const raw = Array.isArray(params.kinds) ? params.kinds : params.kinds ? params.kinds.split(',') : []
+    const kinds = raw.filter((k) => (MEMORY_KINDS as readonly string[]).includes(k))
+    return <AroundPage around={around} depth={depth} kinds={kinds.length === MEMORY_KINDS.length ? [] : kinds} />
+  }
 
   const graph = await knowledgeGraph()
   const { stats } = graph
@@ -80,6 +157,17 @@ const KnowledgeGraphPage = async () => {
         </Link>
         <ChevronRight size={13} className="text-fg-subtle" aria-hidden />
         <span className="text-fg text-ui">Map</span>
+        {/* Around one thing: a slug, a task ref, an anchor or a URI (0.27.0). */}
+        <form method="get" className="ml-auto flex items-center gap-1.5" role="search">
+          <label htmlFor="graph-around" className="sr-only">Around</label>
+          <Input
+            id="graph-around"
+            size="sm"
+            name="around"
+            placeholder="Around a slug, ref or URI"
+            className="w-[11rem] sm:w-[15rem]"
+          />
+        </form>
       </header>
 
       {/* Five instruments over the map: flat tiles, each a label, a reading

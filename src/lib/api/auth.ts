@@ -47,6 +47,10 @@ export type Actor = {
    * from the key row, which only an administrator can create.
    */
   agentName?: string
+  /** The API key's id, for agents: what "your own key" is matched on, never the display label. */
+  keyId?: string
+  /** `cairn-os` when the key is Cairn OS's (api_keys.memory_source, 098): its writes are never injected. */
+  memorySource?: string | null
 }
 
 /**
@@ -97,8 +101,9 @@ export const authenticate = async (req: Request): Promise<Actor | null> => {
       key_hash: string
       role: UserRole
       user_display_name: string
+      memory_source: string | null
     }>(
-      `select k.id, k.user_id, k.agent_name, k.key_hash, u.role,
+      `select k.id, k.user_id, k.agent_name, k.key_hash, u.role, k.memory_source,
               coalesce(nullif(trim(p.display_name), ''), u.email) as user_display_name
          from api_keys k
          join app_users u on u.id = k.user_id
@@ -138,6 +143,8 @@ export const authenticate = async (req: Request): Promise<Actor | null> => {
       sessionId: sessionOf(req),
       host: hostOf(req),
       agentName: data.agent_name,
+      keyId: data.id,
+      memorySource: data.memory_source ?? null,
     }
   }
 

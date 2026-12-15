@@ -190,4 +190,6 @@ const unifiedResult = (row: SearchAllRow) => ({
   // The exact-ref row only, when the ref went through a retired key.
   ...(row.renamed_from ? { requestedRef: row.requested_ref, renamedFrom: row.renamed_from } : {}),
   ...(row.moved_from ? { requestedRef: row.requested_ref, movedFrom: row.moved_from } : {}),
+  // Knowledge only (0.27.0): an episode or an entry Cairn OS wrote is marked, never read as a plain fact.
+  ...(row.kind === 'knowledge' ? { entryKind: row.entry_kind ?? 'fact', source: row.source ?? null } : {}),
 })

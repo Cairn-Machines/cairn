@@ -9,6 +9,93 @@ out under **Breaking** with what to do about it.
 
 ## [Unreleased]
 
+## [0.27.0] — 2026-12-15
+
+### Added
+
+- **A memory layer on top of knowledge.** An entry now has a `kind` (fact, preference, decision,
+  lesson, episode), a `state` (active, proposed, archived), an optional `source` and an expiry.
+  Entities grow into **anchors** with a kind (grouping, person, organisation, lead, project,
+  system) and an optional URI of a record another system owns (`cos://<ledger>/<kind>/<id>`,
+  `quarry://…`, `croft://…`, `gh://…`, `https://…`). Croft keeps only the link: it never holds
+  another system's record data and never calls another system; `cairn about` reads a record's
+  label with that system's own CLI and the caller's key.
+- **One typed link table** (`knowledge_links`: about, relates, supports, contradicts,
+  derived_from, supersedes, follows) to entries, tasks, Lab subjects, anchors, sessions and URIs.
+  `[[slug]]` references and bare task refs in a body are mirrored into it by trigger, outside code.
+- **Person and agent scopes.** `--person me` is your own preference, written only by your own key;
+  `--agent self` is this runtime's lesson. `cairn context` hands a session only its own person's
+  preferences while they wrote it last, and never an entry Cairn OS wrote or edited (source
+  `cairn-os`). Nobody else edits, links or erases a person's own memory.
+- **`cairn recall "<query>"`** (and `GET /api/v1/memory/recall`, MCP `cairn_recall_memory`): full
+  text with the two arms, times scope (about 1.3, project 1.0, anchor 0.85, person or agent 0.8,
+  instance 0.6), kind weight, recency (lessons halve in 120 days, facts in 365; decisions,
+  preferences and verified facts do not decay) and the superseded penalty, then one hop of links.
+  Each line says why; `--budget` packs titles first. No embeddings. `cairn recall <ref>` is the
+  task recall it always was.
+- **`cairn remember`, `about`, `anchor add`, `anchors`, `link --to --rel`, `links`, `day`,
+  `memory review|accept|reject`, `graph`**, and the MCP tools `cairn_remember`, `cairn_about`,
+  `cairn_forget` and `cairn_graph`. `learn` works as before.
+- **Real erasure.** `cairn forget <slug> --confirm <slug>` (`DELETE /knowledge/{slug}?purge=1`)
+  removes the entry with its revisions, links, proposals, reads and its slug from every search's
+  returned list, the searches whose words named it and every event keyed by it, logged as a
+  keyed mark (HMAC with a per-instance salt) and nothing else. `cairn forget --about <uri> --confirm <uri>` does it for
+  every memory about an erased record and its anchor, under a dedicated `erasure` key only (an
+  administrator approves it, like `maintenance`), removes the anchor's creation and link events,
+  and lists the entries, tasks, comments and sessions that still name the record for a person to read.
+- **The dream** (`cairn dream`, a nightly job at 03:30 under the maintenance key): the day's
+  episodes per project, links for orphans, and proposals (promote a learned line, supersede a
+  duplicate, archive a stale entry, flag a contradiction), within nightly caps. It merges and
+  archives nothing itself: another agent accepts merges within 20 a day, never the dreamer, and a
+  contradiction needs a person. Retention: proposals 30 days, episodes 180 days then folded into
+  their month, search text 180 days, reads 365 days.
+- **Refusals.** Personal data (e-mail, phone, IBAN, postal address) on anything about a person,
+  an organisation or a lead, and another system's record data (amounts, quote and invoice
+  states, tender deadlines, lead stages, who presides, member lists) on anything about a
+  `cos://` or `quarry://` record, are refused with where the data belongs. A person is anchored
+  by reference only, with no name.
+- **The source comes from the key.** A key minted for a `cairn` or `cairn-<x>` runtime is
+  flagged `cairn-os` (`api_keys.memory_source`; an administrator approves such a key, as for
+  `maintenance`). Its writes and edits mark the entry `cairn-os`, and the database refuses to
+  change a source once set. No request field sets it. Cairn OS writes only about its own records or
+  a project. `cairn about` reads a `cos://` or `quarry://` label only under such a key; any
+  other key sees the bare URI.
+- **The dream stays inside its plan.** A plan's stamp is a random token the server keeps with what
+  the plan offered; an apply that names any other session, task or entry is refused, a night is
+  claimed before anything is written, and Cairn OS's sessions and entries are not in the plan. A
+  promotion is accepted by a person only; an agent never supersedes or archives a person's entry.
+  Settling a proposal runs in one transaction under a lock, so the daily cap holds when agents
+  race. Own keys are matched by key id, never the display label. A title that reads like a dream
+  date gets a `note-` prefix; an older entry under a day's slug keeps it, and the episode is
+  written beside it as `<slug>-episode`.
+- **What a session is handed** (context, file context, last session, task recall as `cairn claim`
+  and `cairn recall <ref>` read it, `cairn search`) leaves out
+  proposals, archived and expired entries, episodes, Cairn OS's entries and Cairn OS's sessions;
+  a knowledge search hit says its kind and source. A link is removed by the key that added it, a
+  person, or the dream; a shared entry becomes someone's own only by its writer or an
+  administrator; `unlearn` is guarded like an edit. Only an entry's own key or a person narrows it
+  to one runtime or ties it `about` something. Rejecting a promotion erases it and logs who did, as a
+  mark. Entries and sessions that existing `cairn*`
+  keys wrote are marked `cairn-os` by `098`, which names the matching runtimes in its notices.
+  Agents can `forget` only entries their key wrote since 0.27; older ones they `unlearn`.
+- **Pages:** `/knowledge/proposals` to settle what the dream proposed, a kind filter and chips on
+  `/knowledge`, and `/knowledge/graph?around=<slug|ref|anchor|URI>` for one thing's
+  neighbourhood, laid out by a pure function.
+
+### Migrations
+
+`094`–`099`: new columns with defaults and NOT VALID checks (validated by `095` and `099`),
+new tables, the link mirror trigger (its backfill runs in `099`, apart from the trigger's DDL),
+`memory_candidates`, `knowledge_erase`, the key flag and the source guard (`098`). Each sets
+`lock_timeout = 3s`: on a timeout it rolls back, run it again. Existing rows keep their meaning, except those
+written by `cairn` or `cairn-<x>` keys, which `098` marks `cairn-os` (never injected again; the
+migrate log names them); an operator has nothing to do beyond `npm run db:migrate`. **Down to 0.26:** run
+`scripts/memory-layer-rollback.sql` before starting 0.26 code (it parks proposals, episodes,
+preferences, Cairn OS's, scoped and about-only entries so 0.26 does not hand them out as global
+facts), and
+`scripts/memory-layer-restore.sql` when back on 0.27; the schema stays. Scheduling the dream: `cairn setup --maintenance` or
+`node scripts/install-cron.mjs --only dream --install`.
+
 ## [0.26.3] — 2026-12-11
 
 ### Changed

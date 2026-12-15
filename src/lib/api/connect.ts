@@ -3,6 +3,7 @@ import type { PoolClient } from 'pg'
 import { pool, transaction } from '@/lib/db/client'
 import { hashesMatch } from './keys'
 import { createUserKey } from './users'
+import { CAIRN_OS_RUNTIME } from './memory-access'
 
 /**
  * Browser pairing for a machine's own agents (CAIRN-314), OAuth 2.0
@@ -25,11 +26,19 @@ export const RUNTIME_PATTERN = /^[a-z][a-z0-9-]{1,40}$/
  * Runtimes whose key is a grant, not just an identity. A `maintenance` key
  * releases any agent's claim across the workspace (reconcile.ts treats the
  * name itself as the permission, because only an administrator could mint
- * one). Pairing lets anyone mint keys for themself, so these stay
+ * one), and an `erasure` key erases every memory tied to a record (0.27.0). Pairing lets anyone mint keys for themself, so these stay
  * administrator-only here too — checked on approval and again at minting,
  * since a role can change in between.
  */
-export const PRIVILEGED_RUNTIMES: ReadonlySet<string> = new Set(['maintenance'])
+export const PRIVILEGED_RUNTIMES: ReadonlySet<string> = new Set(['maintenance', 'erasure'])
+
+/**
+ * Also Cairn OS's own runtimes (`cairn`, `cairn-<x>`): their key is flagged
+ * `cairn-os` at minting (098), which marks every write as Cairn OS's and lets
+ * `cairn about` read its records, so a member cannot take one by naming a runtime.
+ */
+export const isPrivilegedRuntime = (runtime: string): boolean =>
+  PRIVILEGED_RUNTIMES.has(runtime) || CAIRN_OS_RUNTIME.test(runtime)
 
 export class ConnectError extends Error {
   constructor(
@@ -177,7 +186,7 @@ export const approveConnectRequest = async (
   if (approved.length === 0 || approved.some((runtime) => !requested.has(runtime))) {
     throw new ConnectError('invalid_runtimes', 'Choose one or more of the runtimes that were requested.')
   }
-  const privileged = approved.filter((runtime) => PRIVILEGED_RUNTIMES.has(runtime))
+  const privileged = approved.filter((runtime) => isPrivilegedRuntime(runtime))
   if (privileged.length > 0 && approverRole !== 'admin') {
     throw new ConnectError(
       'forbidden_runtime',
@@ -292,7 +301,7 @@ const mintApprovedKeys = async (client: PoolClient, row: ConnectRequestRow): Pro
     [row.approved_by],
   )
   const approver = userRows[0]
-  const privileged = (row.approved_runtimes ?? []).some((runtime) => PRIVILEGED_RUNTIMES.has(runtime))
+  const privileged = (row.approved_runtimes ?? []).some((runtime) => isPrivilegedRuntime(runtime))
   if (!approver || (privileged && approver.role !== 'admin')) {
     await client.query(`update connect_requests set status = 'expired' where id = $1 and status = 'approved'`, [row.id])
     return { status: 'expired' }
