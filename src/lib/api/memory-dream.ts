@@ -67,7 +67,7 @@ export const dreamPlan = async (day: string, now = Date.now()) => {
     pool().query(
       `select p.key || '-' || t.number as ref, p.key as project, t.title, left(coalesce(t.resolution, ''), 400) as resolution, t.resolution_kind
          from tasks t join projects p on p.id = t.project_id
-        where t.resolved_at >= $1 and t.resolved_at < $2 order by t.resolved_at limit 200`, [start, end]),
+        where t.resolved_at >= $1 and t.resolved_at < $2 and (t.resolved_by is null or split_part(t.resolved_by, ' · ', 1) !~ '^cairn(-|$)') order by t.resolved_at limit 200`, [start, end]),
     pool().query(
       `select k.slug, k.title, k.kind,
               coalesce(array(select pr.key from knowledge_projects kp join projects pr on pr.id = kp.project_id where kp.knowledge_id = k.id), '{}') as projects
@@ -200,9 +200,9 @@ const sessionId = async (raw: string): Promise<string | null> => {
 
 const dreamLink = async (knowledgeId: string, column: string, value: string, rel: string, actor: Actor) =>
   pool().query(
-    `insert into knowledge_links (knowledge_id, rel, ${column}, origin, actor_type, actor_id)
-     values ($1, $2, $3, 'dream', $4, $5) on conflict do nothing`,
-    [knowledgeId, rel, value, actor.actorType, actor.actorId])
+    `insert into knowledge_links (knowledge_id, rel, ${column}, origin, actor_type, actor_id, actor_key_id)
+     values ($1, $2, $3, 'dream', $4, $5, $6) on conflict do nothing`,
+    [knowledgeId, rel, value, actor.actorType, actor.actorId, actor.keyId ?? null])
 
 /** A promotion carries its session's taint: built from a Cairn OS session, it is Cairn OS's. */
 const sessionSource = async (raw: string | undefined): Promise<{ source?: string }> => {
@@ -212,14 +212,30 @@ const sessionSource = async (raw: string | undefined): Promise<{ source?: string
   return rows[0]?.memory_source ? { source: rows[0].memory_source } : {}
 }
 
+const promoteSlug = (title: string): string => {
+  const slug = slugify(title)
+  return /^(day|dream|month)-\d{4}-\d{2}/.test(slug) ? `lesson-${slug}` : slug
+}
+
 const cleanText = (text: string) => redactSecrets(withoutPersonalData(text)).text
 
-const writeEpisode = async (actor: Actor, slug: string, title: string, body: string, project: string | null) => {
+/**
+ * Where a day's episode lives. An entry written under that slug before 0.27
+ * (098 lists any) is left as it is, and the episode goes beside it.
+ */
+const episodeAt = async (slug: string): Promise<{ slug: string; id: string | null }> => {
   const existing = await getKnowledge('', slug)
-  if (existing && existing.kind !== 'episode') throw new Error(`"${slug}" is not an episode; it is left as it is`)
-  if (existing) {
+  if (!existing) return { slug, id: null }
+  if (existing.kind === 'episode') return { slug, id: existing.id }
+  const beside = await getKnowledge('', `${slug}-episode`)
+  return { slug: `${slug}-episode`, id: beside?.kind === 'episode' ? beside.id : null }
+}
+
+const writeEpisode = async (actor: Actor, wanted: string, title: string, body: string, project: string | null) => {
+  const { slug, id } = await episodeAt(wanted)
+  if (id) {
     await updateKnowledge(actor, slug, { body, title, reason: 'dream' })
-    return existing.id
+    return id
   }
   const row = await createKnowledge(actor, {
     slug, title, body, labels: [], projects: project ? [project] : [], entities: [],
@@ -281,8 +297,8 @@ const applyNight = async (actor: Actor, input: DreamApply) => {
         const target = await resolveTarget(ref).catch(() => null)
         if (target && 'taskId' in target.target) await dreamLink(id, 'target_task_id', target.target.taskId, 'derived_from', actor)
       }
-      const before = await getKnowledge('', episodeSlug(previousDay, project))
-      if (before) await dreamLink(id, 'target_knowledge_id', before.id, 'follows', actor)
+      const before = await episodeAt(episodeSlug(previousDay, project))
+      if (before.id) await dreamLink(id, 'target_knowledge_id', before.id, 'follows', actor)
       done.episodes += 1
     } catch (error) {
       skipped.push(`episode ${slug}: ${error instanceof Error ? error.message : 'failed'}`)
@@ -306,7 +322,8 @@ const applyNight = async (actor: Actor, input: DreamApply) => {
         if (detectSecret(text)) throw new Error('it carries a secret')
         if (personalDataIn(text)) throw new Error('it carries personal data')
         const row = await createKnowledge(actor, {
-          slug: slugify(proposal.title), title: proposal.title, body: proposal.body ?? '', labels: [],
+          // Never an episode's slug, even for a title that reads like a date.
+          slug: promoteSlug(proposal.title), title: proposal.title, body: proposal.body ?? '', labels: [],
           projects: proposal.project ? [proposal.project.toUpperCase()] : [], entities: [],
         }, { kind: proposal.kind ?? 'lesson', state: 'proposed', ...(await sessionSource(proposal.session)) })
         if (proposal.session) {

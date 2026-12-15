@@ -36,13 +36,13 @@ export const POST = route<Params, unknown>({
 
 /** `?rel=&to=`: removes a link someone added. A link the body states goes with the body. */
 export const DELETE = route<Params>({
-  handler: async ({ params, url }) => {
+  handler: async ({ actor, params, url }) => {
     const rel = url.searchParams.get('rel') ?? 'relates'
     const to = url.searchParams.get('to')
     if (!to) return fail('validation_failed', 'Provide ?to=<target>&rel=<rel>.')
     if (!(LINK_RELS as readonly string[]).includes(rel)) return fail('validation_failed', `Unknown rel "${rel}"; one of ${LINK_RELS.join(', ')}.`)
     try {
-      const removed = await removeLink(params.slug, rel as LinkRel, to)
+      const removed = await removeLink(actor, params.slug, rel as LinkRel, to)
       if (!removed) return fail('not_found', `No ${rel} link from ${params.slug} to ${to} that a person or the dream added.`)
       return ok({ removed: true, rel, to })
     } catch (error) {

@@ -22,7 +22,7 @@ import { CAIRN_OS_SOURCE, MemoryRefusal, memorySourceOf, personScopeProblem, res
 const COLUMNS =
   'id, slug, title, body, labels, verified_at, superseded_by, actor_type, actor_id, ' +
   'source_task_id, source_session_id, source_session_ref, created_at, updated_at, ' +
-  'kind, state, source, expires_at, author_key_id, last_writer_user_id'
+  'kind, state, source, expires_at, author_key_id, last_writer_user_id, owner_user_id'
 
 export type KnowledgeRow = {
   id: string
@@ -52,6 +52,7 @@ export type KnowledgeRow = {
   /** The key that wrote it (098): "its own key" is this, never the display label. */
   author_key_id?: string | null
   last_writer_user_id?: string | null
+  owner_user_id?: string
   /** Person and agent scopes, and what it is about (links of rel `about`), as their addresses. */
   people?: string[]
   agents?: string[]
@@ -112,9 +113,9 @@ const writeMemoryScopes = async (client: PoolClient, actor: Actor, knowledgeId: 
     for (const target of extras.about) {
       const [key, value] = Object.entries(target)[0] as [keyof typeof ABOUT_COLUMN, string]
       await client.query(
-        `insert into knowledge_links (knowledge_id, rel, ${ABOUT_COLUMN[key]}, origin, actor_type, actor_id)
-         values ($1, 'about', $2, 'explicit', $3, $4) on conflict do nothing`,
-        [knowledgeId, value, actor.actorType, actor.actorId],
+        `insert into knowledge_links (knowledge_id, rel, ${ABOUT_COLUMN[key]}, origin, actor_type, actor_id, actor_key_id)
+         values ($1, 'about', $2, 'explicit', $3, $4, $5) on conflict do nothing`,
+        [knowledgeId, value, actor.actorType, actor.actorId, actor.keyId ?? null],
       )
     }
   }
@@ -311,6 +312,8 @@ export const listKnowledge = async (
     states?: string[]
     /** What a session briefing must never be handed: entries another system wrote (C7). */
     excludeSources?: string[]
+    /** Leave out entries whose expiry has passed (what a session is handed). */
+    unexpired?: boolean
   },
 ): Promise<KnowledgeRow[]> => {
   // Narrowing by entity happens here, in the query, for the same reason the
@@ -340,6 +343,7 @@ export const listKnowledge = async (
     q = q.in('state', filters.states ?? ['active'])
     if (filters.kinds) q = q.in('kind', filters.kinds)
     for (const source of filters.excludeSources ?? []) q = q.or(`source.is.null,source.neq.${source}`)
+    if (filters.unexpired) q = q.or(`expires_at.is.null,expires_at.gt.${new Date().toISOString()}`)
     return q
   }
 
@@ -519,13 +523,20 @@ export const peopleOf = async (knowledgeId: string, client?: PoolClient): Promis
 }
 
 /** Refuses any write to another person's own memory (B2). */
-const guardPersonScope = async (actor: Actor, knowledgeId: string, client?: PoolClient) => {
+export const guardPersonScope = async (actor: Actor, knowledgeId: string, client?: PoolClient) => {
   const problem = personScopeProblem(actor, await peopleOf(knowledgeId, client))
   if (problem) throw new MemoryRefusal('forbidden', problem)
 }
 
+const mayClaim = (actor: Actor, entry: KnowledgeRow): boolean =>
+  (actor.actorType === 'human' && actor.role === 'admin') ||
+  (Boolean(actor.keyId) && entry.author_key_id === actor.keyId) ||
+  entry.owner_user_id === actor.userId
+
 export const createKnowledge = async (actor: Actor, input: KnowledgeCreate, extras: MemoryExtras = {}) => {
-  const slug = input.slug ?? slugify(input.title)
+  const derived = slugify(input.title)
+  // A title like "Day 2026-12-01 outage" is not an episode: a derived slug steps aside, a chosen one is refused.
+  const slug = input.slug ?? (derived && reservedSlugProblem(actor, derived) ? `note-${derived}` : derived)
   if (!slug) throw new Error('Could not derive a slug from that title; pass --slug.')
   const reserved = reservedSlugProblem(actor, slug)
   if (reserved) throw new MemoryRefusal('validation_failed', reserved)
@@ -744,10 +755,30 @@ export const knowledgeRevisions = async (
   return { entry, revisions: (data ?? []) as unknown as KnowledgeRevision[] }
 }
 
-export const updateKnowledge = async (actor: Actor, slug: string, patch: KnowledgeUpdate, extras: MemoryExtras = {}) => {
+/**
+ * `client`, when given, is a transaction the caller already holds (settling a
+ * proposal): the write joins it rather than waiting on it from a second connection.
+ */
+export const updateKnowledge = async (
+  actor: Actor,
+  slug: string,
+  patch: KnowledgeUpdate,
+  extras: MemoryExtras = {},
+  client?: PoolClient,
+) => {
   const existing = await getKnowledge(actor.userId, slug)
   if (!existing) return null
-  await guardPersonScope(actor, existing.id)
+  const people = await peopleOf(existing.id, client)
+  const owner = personScopeProblem(actor, people)
+  if (owner) throw new MemoryRefusal('forbidden', owner)
+  // Claiming a shared entry as one's own takes it from everyone else's context and edits: its writer's, or an administrator's, to do.
+  if (people.length === 0 && (extras.people?.length ?? 0) > 0 && !mayClaim(actor, existing)) {
+    throw new MemoryRefusal('forbidden', 'Only its writer or an administrator makes a shared entry someone\'s own; write your own with --person me.')
+  }
+  // An episode is the dream's words: it never becomes a fact that is injected, and nothing becomes one.
+  if (extras.kind !== undefined && (extras.kind === 'episode') !== (existing.kind === 'episode')) {
+    throw new MemoryRefusal('validation_failed', 'An episode stays an episode, and nothing else becomes one.')
+  }
 
   const fields: Record<string, unknown> = {}
   if (patch.title !== undefined) fields.title = patch.title
@@ -792,7 +823,7 @@ export const updateKnowledge = async (actor: Actor, slug: string, patch: Knowled
     projectIds = ids
   }
 
-  await transaction(async (client) => {
+  const write = async (client: PoolClient) => {
     await recordRevision(client, actor, existing.id, fields, projectIds, entityIds, patch.reason)
 
     if (Object.keys(fields).length > 0) {
@@ -831,7 +862,9 @@ export const updateKnowledge = async (actor: Actor, slug: string, patch: Knowled
         )
       }
     }
-  })
+  }
+  if (client) await write(client)
+  else await transaction(write)
 
   return getKnowledge(actor.userId, slug)
 }

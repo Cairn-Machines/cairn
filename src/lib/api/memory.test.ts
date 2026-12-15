@@ -26,6 +26,11 @@ describe('what a memory may say', () => {
     expect(refusal).toContain('Affaires (cos://cairn/lead/1)')
   })
 
+  it("checks personal data on any anchor that points at a record, a grouping included", () => {
+    const grouping = { raw: 'team', target: { entityId: 'e2' }, anchor: { id: 'e2', key: 'team', kind: 'grouping', ref: 'cos://cairn/member/4' }, label: 'team' }
+    expect(memoryWordsProblem('Call 06 12 34 56 78', [grouping], false)).toContain('phone number')
+  })
+
   it('lets an engineering fact carry an address that is not about anyone', () => {
     expect(memoryWordsProblem('Alerts go to ops@example.test', [anchor('system')], false)).toBeNull()
     expect(memoryWordsProblem('The quote export takes 12 000 € worth of rows', [], false)).toBeNull()
@@ -54,6 +59,7 @@ describe('who may erase', () => {
     expect(mayForget(agent(), theirs)).toBe(false)
     expect(mayForget({ ...person, userId: 'u2' }, theirs)).toBe(true)
     expect(mayForget(agent({ agentName: 'erasure' }), theirs)).toBe(true)
+    expect(mayForget({ ...person, role: 'admin' }, theirs)).toBe(true)
   })
 
   it('logs an erasure as a keyed mark: stable for one salt, unrecoverable without it', () => {
@@ -100,8 +106,10 @@ describe('who may settle a proposal (C5, N5)', () => {
     expect(settleProblem(agent(), { ...merge, op: 'promote' }, 0, 'rejected')).toBeNull()
   })
 
-  it("refuses an agent's merge that would retire a person's entry", () => {
+  it("refuses an agent's merge or archive that would retire a person's entry", () => {
     expect(settleProblem(agent(), { ...merge, subjectByHuman: true }, 0)).toContain('written by a person')
+    expect(settleProblem(agent(), { ...merge, op: 'archive', subjectByHuman: true }, 0)).toContain('written by a person')
+    expect(settleProblem(agent(), { ...merge, op: 'archive', subjectByHuman: false }, 0)).toBeNull()
   })
 })
 
@@ -137,10 +145,13 @@ describe('the source of a write (C7, from the key)', () => {
 })
 
 describe('who may write where', () => {
-  it("keeps a person's own memory to that person", () => {
+  it("keeps a person's own memory to that person, and lets a signed-in administrator through", () => {
     expect(personScopeProblem({ userId: 'u1' }, ['u1'])).toBeNull()
     expect(personScopeProblem({ userId: 'u1' }, [])).toBeNull()
     expect(personScopeProblem({ userId: 'u2' }, ['u1'])).toContain("another person's own memory")
+    expect(personScopeProblem({ userId: 'u2', actorType: 'human', role: 'admin' }, ['u1'])).toBeNull()
+    // An administrator's agent key is not the administrator.
+    expect(personScopeProblem({ userId: 'u2', actorType: 'agent', role: 'admin' }, ['u1'])).toContain("another person's own memory")
   })
 
   it("reserves the dream's episode slugs for the maintenance key", () => {

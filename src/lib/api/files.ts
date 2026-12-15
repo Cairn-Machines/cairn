@@ -82,8 +82,8 @@ export const contextForFile = async (_userId: string, rawPath: string): Promise<
   const select =
     'path, created_at, ' +
     'task:tasks(number, title, status, has_resolution, project:projects!project_id(key)), ' +
-    'knowledge:knowledge(slug, title), ' +
-    'session:sessions(ended_at, request, next_steps)'
+    'knowledge:knowledge(slug, title, state, kind, source, expires_at, superseded_by), ' +
+    'session:sessions(ended_at, request, next_steps, memory_source)'
 
   const run = async (column: 'path' | 'basename') => {
     const query = admin()
@@ -126,15 +126,17 @@ export const contextForFile = async (_userId: string, rawPath: string): Promise<
       }
     }
 
-    const known = row.knowledge as { slug: string; title: string } | null
-    if (known && !knowledge.has(known.slug)) knowledge.set(known.slug, known)
+    const known = row.knowledge as LinkedEntry | null
+    if (known && injectable(known) && !knowledge.has(known.slug)) knowledge.set(known.slug, { slug: known.slug, title: known.title })
 
     const session = row.session as {
       ended_at: string | null
       request: string | null
       next_steps: string | null
+      memory_source: string | null
     } | null
-    if (session && sessions.length < 3) {
+    // A Cairn OS session's next steps are outside text: never handed to a session as what to do (B3).
+    if (session && session.memory_source === null && sessions.length < 3) {
       sessions.push({
         endedAt: session.ended_at,
         request: session.request,
@@ -164,6 +166,21 @@ export const contextForFile = async (_userId: string, rawPath: string): Promise<
  * reason the touches do: the caller's working directory is rarely the root the
  * link was recorded from.
  */
+type LinkedEntry = {
+  slug: string
+  title: string
+  state?: string
+  kind?: string
+  source?: string | null
+  expires_at?: string | null
+  superseded_by?: string | null
+}
+
+/** What a session may be handed: a live, current entry written here, not a proposal, an episode or Cairn OS's. */
+const injectable = (k: LinkedEntry): boolean =>
+  (k.state ?? 'active') === 'active' && k.kind !== 'episode' && !k.source && !k.superseded_by &&
+  (!k.expires_at || Date.parse(k.expires_at) > Date.now())
+
 const knowledgeLinkedTo = async (path: string, basename: string) => {
   const run = async (exact: boolean) => {
     const { rows } = await pool().query(
@@ -171,6 +188,8 @@ const knowledgeLinkedTo = async (path: string, basename: string) => {
          from knowledge_files f
          join knowledge k on k.id = f.knowledge_id
         where k.superseded_by is null
+          and k.state = 'active' and k.kind <> 'episode' and k.source is null
+          and (k.expires_at is null or k.expires_at > now())
           and ${exact ? 'f.path = $1' : `split_part(f.path, '/', -1) = $1`}
         order by k.id, k.updated_at desc
         limit 20`,

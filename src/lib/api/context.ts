@@ -364,6 +364,8 @@ export const buildContext = async (
         (scopedProject ? ', project:projects!project_id!inner(key)' : ''))
       .order('updated_at', { ascending: false })
       .limit(LAST_SESSION_CANDIDATES)
+      // Never a Cairn OS session's next steps: outside text, not instructions (B3).
+      .is('memory_source', null)
 
     query = input.cwd ? query.eq('cwd', input.cwd) : query
     if (scopedProject) query = query.eq('projects.key', scopedProject)
@@ -390,6 +392,7 @@ export const buildContext = async (
     limit: 12,
     kinds: ['fact', 'decision', 'lesson', 'preference'],
     excludeSources: ['cairn-os'],
+    unexpired: true,
   })
   const preferences = await ownPreferences(actor.userId)
   // Marked where it is read. A fact whose files several sessions have reworked

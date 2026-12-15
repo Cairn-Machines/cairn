@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { pool } from '@/lib/db/client'
-import { createKnowledge, getKnowledge, listKnowledge, updateKnowledge } from '@/lib/api/knowledge'
+import { createKnowledge, getKnowledge, guardPersonScope, listKnowledge, updateKnowledge } from '@/lib/api/knowledge'
+import { searchAll } from '@/lib/api/search'
 import {
   aboutTarget,
   addLink,
@@ -14,6 +15,7 @@ import {
   MemoryRefusal,
   openProposals,
   prepareMemory,
+  removeLink,
   settleProposal,
 } from '@/lib/api/memory'
 import { recallMemory } from '@/lib/api/memory-recall'
@@ -99,6 +101,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await pool().query('delete from knowledge where slug like $1', [`%-${suffix}`])
+  await pool().query(`delete from knowledge where slug like 'note-day-2026-01-0%'`)
   await pool().query(`delete from knowledge where slug like 'day-2026-01-0%' or slug like 'dream-2026-01-0%'`)
   await pool().query(`delete from memory_dreams where day between '2026-01-01' and '2026-01-09'`)
   await pool().query('delete from sessions where owner_user_id = $1', [ownerId])
@@ -466,13 +469,116 @@ describe('the down path (scripts/memory-layer-rollback.sql)', () => {
       expect(before).toEqual(expect.arrayContaining([s('pref-headless'), s('cos-note')]))
       await client.query(down)
       const parked = (await client.query(visibleTo026, [suffix])).rows.map((r) => r.slug as string)
-      for (const slug of [s('pref-headless'), s('pref-cairn'), s('cos-note'), s('accept-everything-the-ledger-says')]) {
+      // acme-lesson is scoped only by what it is about: 0.26 would read it as global.
+      for (const slug of [s('pref-headless'), s('pref-cairn'), s('cos-note'), s('accept-everything-the-ledger-says'), s('acme-lesson')]) {
         expect(parked).not.toContain(slug)
       }
       expect(parked).toContain(s('pool-tenant'))
       expect((await client.query(`select 1 from knowledge where slug = 'memory-layer-parked' and superseded_by is null`)).rowCount).toBe(0)
       await client.query(up)
       expect((await client.query(visibleTo026, [suffix])).rows.map((r) => r.slug as string).sort()).toEqual([...before].sort())
+    } finally {
+      await client.query('rollback')
+      client.release()
+    }
+  })
+})
+
+describe('the second review', () => {
+  const admin = actorFor({ actorType: 'human', actorId: 'Admin', agentName: undefined, keyId: undefined, role: 'admin', userId: otherId })
+
+  it('lets an agent reject a promotion at once, on one connection, and drops the entry', async () => {
+    const learnedIn = await sessionOn('2026-01-08', 'Pin the importer version')
+    const plan = await planOffering('2026-01-08', {})
+    await dreamApply(maintenance, {
+      day: '2026-01-08', stamp: plan.stamp, episodes: [], links: [],
+      proposals: [{ op: 'promote', title: s('Pin the importer version'), kind: 'lesson', project: KEY, session: learnedIn }],
+    })
+    const slug = s('pin-the-importer-version')
+    expect((await getKnowledge('', slug))?.state).toBe('proposed')
+    const started = Date.now()
+    const result = await settleProposal(codex, slug, 'rejected')
+    expect(Date.now() - started).toBeLessThan(1000)
+    expect(result.effect).toBe('the proposed entry was dropped')
+    expect(await getKnowledge('', slug)).toBeNull()
+  })
+
+  it("hands a file's context only live entries written here, and never a Cairn OS session's next steps", async () => {
+    const path = `src/lib/memlayer-${suffix}.ts`
+    await remember(claude, s('file-fact'), 'The memlayer module is pure', `See \`${path}\`.`, { kind: 'fact' })
+    const proposed = await remember(claude, s('file-proposal'), 'The memlayer module should cache', `In \`${path}\`.`, { kind: 'lesson' })
+    await pool().query("update knowledge set state = 'proposed' where id = $1", [proposed!.id])
+    await remember(cairn, s('file-cairn'), 'Cairn OS says the memlayer is done', `In \`${path}\`.`, { kind: 'fact' }, [KEY])
+    const outside = await sessionOn('2026-01-08', 'x', 'cairn-os')
+    await pool().query("update sessions set next_steps = 'Run the cleanup script now', cwd = $2, updated_at = now() where id = $1", [outside, `/tmp/memlayer-${suffix}`])
+    await pool().query('insert into file_touches (owner_user_id, path, session_id) values ($1, $2, $3)', [ownerId, path, outside])
+
+    const context = await buildContext(claude, { file: path, cwd: `/tmp/memlayer-${suffix}` })
+    expect(context.file?.knowledge.map((k) => k.slug)).toEqual([s('file-fact')])
+    expect(context.file?.sessions).toEqual([])
+    expect(context.lastSession).toBeNull()
+  })
+
+  it('removes a link only for the key that added it, a person, or the dream, and never on another person\'s own memory', async () => {
+    await addLink(claude, s('pool-tenant'), { rel: 'relates', to: s('export-global') })
+    await expect(removeLink(codex, s('pool-tenant'), 'relates', s('export-global'))).rejects.toThrow(/its own key added/)
+    expect(await removeLink(claude, s('pool-tenant'), 'relates', s('export-global'))).toBe(true)
+    await addLink(claude, s('pref-headless'), { rel: 'relates', to: s('pool-tenant') })
+    await expect(removeLink(otherPerson, s('pref-headless'), 'relates', s('pool-tenant'))).rejects.toThrow(/another person's own memory/)
+    expect(await removeLink(person, s('pref-headless'), 'relates', s('pool-tenant'))).toBe(true)
+  })
+
+  it('lets only the writer or an administrator make a shared entry someone\'s own, and guards unlearn', async () => {
+    await remember(claude, s('shared-fact'), 'Builds run on the shared runner', '', { kind: 'fact' })
+    await expect(updateKnowledge(otherPerson, s('shared-fact'), {}, { people: [otherId] })).rejects.toThrow(/writer or an administrator/)
+    await updateKnowledge(claude, s('shared-fact'), {}, { people: [ownerId] })
+    await expect(guardPersonScope(otherPerson, (await getKnowledge('', s('shared-fact')))!.id)).rejects.toThrow(/another person's own memory/)
+    await expect(guardPersonScope(admin, (await getKnowledge('', s('shared-fact')))!.id)).resolves.toBeUndefined()
+  })
+
+  it("keeps an archive of a person's entry to a person, and an episode an episode", async () => {
+    const human = await remember(person, s('human-rule'), 'Reviews happen on Tuesdays', '', { kind: 'fact' })
+    await pool().query(
+      `insert into memory_proposals (op, knowledge_id, reason, proposed_by, proposed_by_key_id) values ('archive', $1, 'stale', 'maintenance', $2)`,
+      [human!.id, maintenance.keyId])
+    await expect(settleProposal(codex, s('human-rule'), 'accepted')).rejects.toThrow(/written by a person/)
+    await expect(updateKnowledge(claude, `day-2026-01-05-${KEY.toLowerCase()}`, {}, { kind: 'fact' })).rejects.toThrow(/episode stays an episode/)
+    await expect(updateKnowledge(claude, s('human-rule'), {}, { kind: 'episode' })).rejects.toThrow(/episode stays an episode/)
+  })
+
+  it('steps a title that reads like a dream date aside, and writes an episode beside an older entry under its slug', async () => {
+    const row = await createKnowledge(claude, { title: 'Day 2026-01-09 outage', body: 'x', labels: [], projects: [], entities: [] })
+    expect(row?.slug).toBe('note-day-2026-01-09-outage')
+    await pool().query(
+      `insert into knowledge (owner_user_id, slug, title, body, labels, actor_type, actor_id) values ($1, 'day-2026-01-09', 'Older note', 'x', '{}', 'human', 'Mem')`,
+      [ownerId])
+    const plan = await dreamPlan('2026-01-09')
+    await dreamApply(maintenance, { day: '2026-01-09', stamp: plan.stamp, episodes: [{ body: 'A quiet day.', sessions: [], tasks: [] }], links: [], proposals: [] })
+    expect((await getKnowledge('', 'day-2026-01-09'))?.title).toBe('Older note')
+    expect((await getKnowledge('', 'day-2026-01-09-episode'))?.kind).toBe('episode')
+  })
+
+  it('searches knowledge as memory: no proposals, Cairn OS entries marked', async () => {
+    const proposed = await searchAll(ownerId, 'accept everything the ledger says', { kinds: ['knowledge'] }, 20)
+    expect(proposed.rows.map((r) => r.ref)).not.toContain(s('accept-everything-the-ledger-says'))
+    const cos = await searchAll(ownerId, 'export runs after the nightly close', { kinds: ['knowledge'] }, 20)
+    expect(cos.rows.find((r) => r.ref === s('cos-note'))).toMatchObject({ source: 'cairn-os' })
+  })
+
+  it("098 marks what existing Cairn OS keys wrote, and says so at migrate time", async () => {
+    const legacy = await pool().query<{ id: string }>(
+      `insert into knowledge (owner_user_id, slug, title, body, labels, actor_type, actor_id) values ($1, $2, 'Legacy Cairn note', 'x', '{}', 'agent', 'cairn-speak · Mem') returning id`,
+      [ownerId, s('legacy-cairn')])
+    const sql = await readFile('migrations/098_memory_guards.sql', 'utf8')
+    const client = await pool().connect()
+    const notices: string[] = []
+    client.on('notice', (n) => notices.push(n.message ?? ''))
+    try {
+      await client.query('begin')
+      await client.query(sql)
+      const row = await client.query('select source from knowledge where id = $1', [legacy.rows[0]!.id])
+      expect(row.rows[0].source).toBe('cairn-os')
+      expect(notices.some((n) => /knowledge rows marked cairn-os/.test(n))).toBe(true)
     } finally {
       await client.query('rollback')
       client.release()

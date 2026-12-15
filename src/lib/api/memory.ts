@@ -1,3 +1,4 @@
+import type { PoolClient } from 'pg'
 import { createHash, createHmac } from 'node:crypto'
 import { pool, transaction } from '@/lib/db/client'
 import type { Actor } from './auth'
@@ -132,9 +133,10 @@ export const memoryWordsProblem = (
   about: readonly ResolvedTarget[],
   personScoped: boolean,
 ): string | null => {
+  // An anchor of any kind that points at a record counts as the record: a grouping with a member's URI is still about them.
+  const isRecord = (uri: string | null | undefined) => Boolean(uri) && RECORD_SCHEMES.has(uri!.slice(0, uri!.indexOf('://')))
   const personal = about.find((t) =>
-    (t.anchor && PERSONAL_ANCHOR_KINDS.has(t.anchor.kind)) ||
-    (t.uri && RECORD_SCHEMES.has(t.uri.slice(0, t.uri.indexOf('://')))))
+    (t.anchor && (PERSONAL_ANCHOR_KINDS.has(t.anchor.kind) || isRecord(t.anchor.ref))) || isRecord(t.uri))
   if (personal || personScoped) {
     const found = personalDataIn(text)
     if (found) return personalDataRefusal(found, personal ? personal.label : 'a person')
@@ -331,9 +333,9 @@ export const addLink = async (
   if (problem) throw new MemoryRefusal('validation_failed', problem)
   const [key, value] = Object.entries(target.target)[0] as [string, string]
   const result = await pool().query(
-    `insert into knowledge_links (knowledge_id, rel, ${TARGET_COLUMN[key]}, reason, origin, actor_type, actor_id)
-     values ($1, $2, $3, $4, $5, $6, $7) on conflict do nothing`,
-    [entry.id, input.rel, value, input.reason ?? null, origin, actor.actorType, actor.actorId],
+    `insert into knowledge_links (knowledge_id, rel, ${TARGET_COLUMN[key]}, reason, origin, actor_type, actor_id, actor_key_id)
+     values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict do nothing`,
+    [entry.id, input.rel, value, input.reason ?? null, origin, actor.actorType, actor.actorId, actor.keyId ?? null],
   )
   const added = (result.rowCount ?? 0) > 0
   if (added) {
@@ -347,16 +349,31 @@ export const addLink = async (
   return { added, rel: input.rel, to: target.label }
 }
 
-/** Removes a link someone added. Links a body states are the body's: edit the body. */
-export const removeLink = async (slug: string, rel: LinkRel, to: string): Promise<boolean> => {
+/**
+ * Remove a link someone added (a body's links are the body's: edit the body). A person may; an agent only the links its own
+ * key added, and the maintenance key the dream's. Never on another person's
+ * own memory: dropping an `about` would take an entry out of an erasure's
+ * reach, or make a scoped entry global.
+ */
+export const removeLink = async (actor: Actor, slug: string, rel: LinkRel, to: string): Promise<boolean> => {
   const entry = await getKnowledge('', slug)
   if (!entry) throw new MemoryRefusal('not_found', `No knowledge "${slug}".`)
+  const owner = personScopeProblem(actor, await peopleOf(entry.id))
+  if (owner) throw new MemoryRefusal('forbidden', owner)
   const target = await resolveTarget(to)
   const [key, value] = Object.entries(target.target)[0] as [string, string]
-  const result = await pool().query(
-    `delete from knowledge_links where knowledge_id = $1 and rel = $2 and ${TARGET_COLUMN[key]} = $3 and origin <> 'body'`,
-    [entry.id, rel, value],
-  )
+  const where = `knowledge_id = $1 and rel = $2 and ${TARGET_COLUMN[key]} = $3 and origin <> 'body'`
+  const { rows } = await pool().query<{ id: string; origin: string; actor_key_id: string | null }>(
+    `select id, origin, actor_key_id from knowledge_links where ${where}`, [entry.id, rel, value])
+  if (rows.length === 0) return false
+  const mayRemove = (link: (typeof rows)[number]) =>
+    actor.actorType === 'human' ||
+    (Boolean(actor.keyId) && link.actor_key_id === actor.keyId) ||
+    (actor.agentName === 'maintenance' && link.origin === 'dream')
+  if (!rows.every(mayRemove)) {
+    throw new MemoryRefusal('forbidden', 'An agent removes only the links its own key added; a person removes any other.')
+  }
+  const result = await pool().query(`delete from knowledge_links where ${where}`, [entry.id, rel, value])
   return (result.rowCount ?? 0) > 0
 }
 
@@ -382,11 +399,11 @@ const erasureSalt = async (): Promise<string> => {
  * (matched on the key id, never the display label).
  */
 export const mayForget = (
-  actor: Pick<Actor, 'actorType' | 'agentName' | 'keyId' | 'userId'>,
+  actor: Pick<Actor, 'actorType' | 'agentName' | 'keyId' | 'userId'> & Partial<Pick<Actor, 'role'>>,
   entry: { authorKeyId: string | null; people: readonly string[] },
 ): boolean => {
   if (actor.agentName === 'erasure') return true
-  if (entry.people.length > 0) return entry.people.includes(actor.userId)
+  if (entry.people.length > 0) return entry.people.includes(actor.userId) || (actor.actorType === 'human' && actor.role === 'admin')
   return actor.actorType === 'human' || (Boolean(actor.keyId) && entry.authorKeyId === actor.keyId)
 }
 
@@ -662,7 +679,8 @@ export const openProposals = async (limit = 100): Promise<ProposalRow[]> => {
  * maintenance key), and only while the day's cap holds.
  */
 const needsPerson = (proposal: Pick<ProposalRow, 'op' | 'subjectByHuman'>): boolean =>
-  proposal.op === 'contradiction' || proposal.op === 'promote' || (proposal.op === 'supersede' && proposal.subjectByHuman)
+  proposal.op === 'contradiction' || proposal.op === 'promote' ||
+  ((proposal.op === 'supersede' || proposal.op === 'archive') && proposal.subjectByHuman)
 
 export const settleProblem = (
   actor: Pick<Actor, 'actorType' | 'agentName' | 'keyId'>,
@@ -676,7 +694,7 @@ export const settleProblem = (
   if (proposal.op === 'promote' && decision === 'accepted') {
     return 'A promotion is built from session notes: a person accepts it (Knowledge › Proposals); an agent may only reject it.'
   }
-  if (proposal.op === 'supersede' && decision === 'accepted' && proposal.subjectByHuman) {
+  if ((proposal.op === 'supersede' || proposal.op === 'archive') && decision === 'accepted' && proposal.subjectByHuman) {
     return 'The entry this would retire was written by a person: a person settles it.'
   }
   if (actor.agentName === 'maintenance' || (Boolean(actor.keyId) && proposal.proposedByKeyId === actor.keyId)) {
@@ -717,7 +735,7 @@ export const settleProposal = async (
         where decided_by_type = 'agent' and decision in ('accepted', 'rejected') and decided_at > now() - interval '1 day'`)
     const problem = settleProblem(actor, found, rows[0]?.n ?? 0, decision)
     if (problem) throw new MemoryRefusal('forbidden', problem)
-    const effect = await settleEffect(actor, found, decision, options)
+    const effect = await settleEffect(client, actor, found, decision, options)
     await client.query(
       `update memory_proposals set decision = $2, decided_at = now(), decided_by = $3, decided_by_type = $4, decided_by_key_id = $5
         where id = $1 and decision is null`,
@@ -736,7 +754,9 @@ export const settleProposal = async (
   return { id: proposal.id, op: proposal.op, slug: proposal.slug, decision, effect }
 }
 
+/** Runs on the settling transaction's own connection: a second one would wait on the proposal row it holds. */
 const settleEffect = async (
+  client: PoolClient,
   actor: Actor,
   proposal: ProposalRow,
   decision: 'accepted' | 'rejected',
@@ -745,13 +765,13 @@ const settleEffect = async (
   let effect = 'nothing changed'
   if (decision === 'accepted') {
     if (proposal.op === 'promote') {
-      await updateKnowledge(actor, proposal.slug, { reason: options.reason ?? 'proposal accepted' }, { state: 'active' })
+      await updateKnowledge(actor, proposal.slug, { reason: options.reason ?? 'proposal accepted' }, { state: 'active' }, client)
       effect = `${proposal.slug} is now active`
     } else if (proposal.op === 'archive') {
-      await updateKnowledge(actor, proposal.slug, {}, { state: 'archived' })
+      await updateKnowledge(actor, proposal.slug, {}, { state: 'archived' }, client)
       effect = `${proposal.slug} archived`
     } else if (proposal.op === 'supersede') {
-      await updateKnowledge(actor, proposal.slug, { supersededBy: proposal.other!, reason: options.reason ?? proposal.reason ?? 'merged by proposal' })
+      await updateKnowledge(actor, proposal.slug, { supersededBy: proposal.other!, reason: options.reason ?? proposal.reason ?? 'merged by proposal' }, {}, client)
       effect = `${proposal.slug} superseded by ${proposal.other}`
     } else {
       const keep = options.keep ? normalizeSlugRef(options.keep) : ''
@@ -759,17 +779,17 @@ const settleEffect = async (
         throw new MemoryRefusal('validation_failed', `Say which entry stands: keep ${proposal.slug} or keep ${proposal.other}.`)
       }
       const loser = keep === proposal.slug ? proposal.other! : proposal.slug
-      await updateKnowledge(actor, loser, { supersededBy: keep, reason: options.reason ?? 'contradiction settled' })
+      await updateKnowledge(actor, loser, { supersededBy: keep, reason: options.reason ?? 'contradiction settled' }, {}, client)
       effect = `${loser} superseded by ${keep}`
     }
   } else if (proposal.op === 'promote') {
     const entry = await getKnowledge('', proposal.slug)
     if (entry?.state === 'proposed') {
-      await transaction(async (client) => { await client.query('select knowledge_erase($1)', [entry.id]) })
+      await client.query('select knowledge_erase($1)', [entry.id])
       effect = 'the proposed entry was dropped'
     }
   } else if (proposal.op === 'contradiction') {
-    await pool().query(
+    await client.query(
       `delete from knowledge_links l using knowledge a, knowledge b
         where l.rel = 'contradicts' and l.origin = 'dream' and l.knowledge_id = a.id and l.target_knowledge_id = b.id
           and a.slug = $1 and b.slug = $2`, [proposal.slug, proposal.other])

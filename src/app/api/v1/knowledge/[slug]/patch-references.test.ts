@@ -15,6 +15,7 @@ vi.mock('@/lib/api/knowledge', () => ({
   getKnowledge: mocks.getKnowledge,
   updateKnowledge: mocks.updateKnowledge,
   deleteKnowledge: mocks.deleteKnowledge,
+  guardPersonScope: async () => undefined,
 }))
 
 vi.mock('@/lib/api/search-events', () => ({

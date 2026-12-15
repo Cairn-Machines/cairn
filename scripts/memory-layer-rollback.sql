@@ -4,8 +4,9 @@
 -- 094-099 only add: columns with defaults, tables, functions and triggers.
 -- 0.26 code runs on that schema unchanged, but it knows none of the new
 -- columns, so it would hand every session what 0.27 keeps back: proposals,
--- archived entries, episodes, Cairn OS's entries, and one person's or one
--- agent's own memory, all as plain global facts.
+-- archived entries, episodes, Cairn OS's entries, one person's or one
+-- agent's own memory, and entries scoped only by what they are about, all as
+-- plain global facts.
 --
 -- Run this BEFORE starting 0.26 code, in one transaction:
 --   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -1 -f scripts/memory-layer-rollback.sql
@@ -47,7 +48,9 @@ begin
             or k.source is not null
             or (k.expires_at is not null and k.expires_at <= now())
             or exists (select 1 from knowledge_people p where p.knowledge_id = k.id)
-            or exists (select 1 from knowledge_agents a where a.knowledge_id = k.id));
+            or exists (select 1 from knowledge_agents a where a.knowledge_id = k.id)
+            -- Scoped only by what it is about: 0.26 sees no project or entity and reads it as global.
+            or exists (select 1 from knowledge_links l where l.knowledge_id = k.id and l.rel = 'about'));
 
   select count(*), min(id::text)::uuid into v_count, v_first from memory_layer_parking;
   if v_count = 0 then

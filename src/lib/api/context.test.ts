@@ -5,6 +5,7 @@ const db = vi.hoisted(() => ({
   tasks: [] as Record<string, unknown>[],
   sessions: [] as Record<string, unknown>[],
   calls: [] as { table: string; filters: [string, unknown][]; limit: number | null }[],
+  isFilters: [] as [string, string, unknown][],
   preferences: [] as { slug: string; title: string }[],
   sql: [] as { text: string; params: unknown[] }[],
   knowledgeFilters: [] as Record<string, unknown>[],
@@ -28,6 +29,8 @@ vi.mock('@/lib/db/client', () => ({
         in: (column: string, value: unknown) => { filters.push([column, value]); return query },
         not: () => query,
         lt: () => query,
+        // Recorded apart from the eq/in filters, which several tests read whole.
+        is: (column: string, value: unknown) => { db.isFilters.push([table, column, value]); return query },
         order: (column: string, options?: { ascending?: boolean }) => {
           order = { column, ascending: options?.ascending !== false }
           return query
@@ -97,7 +100,7 @@ const session = (project: string, cwd: string, endedAt: string | null, updatedAt
   request: `${project} request`, next_steps: null, agent_id: 'agent',
 })
 
-beforeEach(() => { db.tasks = []; db.sessions = []; db.calls = []; db.preferences = []; db.sql = []; db.knowledgeFilters = [] })
+beforeEach(() => { db.isFilters = []; db.tasks = []; db.sessions = []; db.calls = []; db.preferences = []; db.sql = []; db.knowledgeFilters = [] })
 
 describe('what a session is handed from memory (0.27.0, C10)', () => {
   it("carries the caller's own preferences, and only theirs", async () => {
@@ -115,8 +118,15 @@ describe('what a session is handed from memory (0.27.0, C10)', () => {
 
   it('never lists an episode or an entry Cairn OS wrote among what is known here', async () => {
     await buildContext(actor, { project: 'MES' })
-    expect(db.knowledgeFilters[0]).toMatchObject({ excludeSources: ['cairn-os'] })
+    expect(db.knowledgeFilters[0]).toMatchObject({ excludeSources: ['cairn-os'], unexpired: true })
     expect(db.knowledgeFilters[0]?.kinds).not.toContain('episode')
+  })
+})
+
+describe("Cairn OS's sessions", () => {
+  it('never takes the last session from one Cairn OS ran', async () => {
+    await buildContext(actor, { cwd: '/repo' })
+    expect(db.isFilters).toContainEqual(['sessions', 'memory_source', null])
   })
 })
 

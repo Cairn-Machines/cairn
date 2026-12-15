@@ -40,7 +40,10 @@ export const reservedSlugProblem = (actor: Pick<Actor, 'agentName'>, slug: strin
     : null
 
 /** A person's own memory is written, edited and erased only by that person's own keys or session. */
-export const personScopeProblem = (actor: Pick<Actor, 'userId'>, people: readonly string[]): string | null =>
-  people.length > 0 && !people.includes(actor.userId)
-    ? "This is another person's own memory: only they change or erase it."
+export const personScopeProblem = (
+  actor: Pick<Actor, 'userId'> & Partial<Pick<Actor, 'actorType' | 'role'>>,
+  people: readonly string[],
+): string | null =>
+  people.length > 0 && !people.includes(actor.userId) && !(actor.actorType === 'human' && actor.role === 'admin')
+    ? "This is another person's own memory: only they (or an administrator, signed in) change or erase it."
     : null

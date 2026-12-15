@@ -98,7 +98,8 @@ begin
   -- title) is the entry's text too: the row goes, not only the slug.
   delete from search_events
    where position(v_slug in lower(coalesce(query, ''))) > 0
-      or (btrim(v_title) <> '' and numnode(plainto_tsquery('simple', v_title)) > 0
+      -- A title's words only when there are three or more: a short one would sweep unrelated searches.
+      or (coalesce(array_length(tsvector_to_array(to_tsvector('simple', v_title)), 1), 0) >= 3
           and to_tsvector('simple', coalesce(query, '')) @@ plainto_tsquery('simple', v_title));
   update search_events
      set returned_slugs = array_remove(returned_slugs, v_slug)

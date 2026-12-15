@@ -1,7 +1,7 @@
 import { route } from '@/lib/api/handler'
 import { recordActivity } from '@/lib/api/activity'
 import { ok, fail } from '@/lib/api/response'
-import { deleteKnowledge, getKnowledge, updateKnowledge } from '@/lib/api/knowledge'
+import { deleteKnowledge, getKnowledge, guardPersonScope, updateKnowledge } from '@/lib/api/knowledge'
 import {
   checkReferences,
   deletionRefusal,
@@ -168,6 +168,15 @@ export const DELETE = route<Params>({
       }
     }
 
+    // unlearn is a change like any other: someone's own memory is theirs to drop.
+    if (doomed) {
+      try {
+        await guardPersonScope(actor, doomed.id)
+      } catch (error) {
+        if (error instanceof MemoryRefusal) return fail(error.code, error.message)
+        throw error
+      }
+    }
     const gone = await deleteKnowledge(actor.userId, params.slug)
     if (!gone) return fail('not_found', `No knowledge "${params.slug}".`)
 

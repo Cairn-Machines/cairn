@@ -451,6 +451,28 @@ export type SearchAllRow = {
   requested_ref?: string
   renamed_from?: KeyRename
   moved_from?: TaskMove
+  /** On a knowledge hit (0.27.0): what it is and who wrote it, so an episode or Cairn OS's entry never reads as a plain fact. */
+  entry_kind?: string
+  source?: string | null
+}
+
+/**
+ * Knowledge hits as memory: only active entries (a proposal or an archived
+ * entry is not something known), each marked with its kind and source.
+ */
+const asMemoryHits = async (rows: SearchAllRow[]): Promise<SearchAllRow[]> => {
+  const ids = rows.filter((r) => r.kind === 'knowledge').map((r) => r.id)
+  if (ids.length === 0) return rows
+  const { rows: facts } = await pool().query<{ id: string; state: string; kind: string; source: string | null }>(
+    'select id, state, kind, source from knowledge where id = any($1::uuid[])', [ids])
+  const byId = new Map(facts.map((f) => [f.id, f]))
+  return rows.flatMap((r) => {
+    if (r.kind !== 'knowledge') return [r]
+    const fact = byId.get(r.id)
+    if (!fact) return [r]
+    if (fact.state !== 'active') return []
+    return [{ ...r, entry_kind: fact.kind, source: fact.source }]
+  })
 }
 
 export const searchAll = async (
@@ -470,7 +492,7 @@ export const searchAll = async (
 
   if (error) throw new Error(error.message)
 
-  const rows = (data ?? []) as SearchAllRow[]
+  const rows = await asMemoryHits((data ?? []) as SearchAllRow[])
 
   // The task an address names, first, and never twice: the full-text pass can
   // also find it legitimately, by title.
