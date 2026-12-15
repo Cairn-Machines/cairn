@@ -18,6 +18,8 @@ export type KnowledgeListItem = {
   supersededByRef: { slug: string; title: string } | null
   /** Set on a search hit; not carried by a browse row. */
   loose?: boolean
+  /** fact, preference, decision, lesson or episode (0.27.0); a fact shows no chip. */
+  kind?: string
 }
 
 /**
@@ -119,6 +121,12 @@ export const KnowledgeList = ({ items }: { items: KnowledgeListItem[] }) => (
           {item.verified && (
             <span title="Verified" className="text-status-in-review pointer-events-none shrink-0">
               <ShieldCheck size={13} aria-hidden />
+            </span>
+          )}
+
+          {item.kind && item.kind !== 'fact' && (
+            <span className="border-border text-fg-muted pointer-events-none shrink-0 rounded-full border px-1.5 text-meta leading-[1.125rem]">
+              {item.kind}
             </span>
           )}
 

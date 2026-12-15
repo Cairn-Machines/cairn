@@ -15,6 +15,7 @@ export const KnowledgeControls = ({
   project,
   entity,
   label,
+  kind,
   superseded,
   projects,
   entities,
@@ -24,6 +25,7 @@ export const KnowledgeControls = ({
   project: string
   entity: string
   label: string
+  kind: string
   superseded: boolean
   projects: { key: string; title: string }[]
   entities: { key: string; title: string }[]
@@ -35,13 +37,14 @@ export const KnowledgeControls = ({
   const committed = useRef(q)
   const inputRef = useRef<HTMLInputElement>(null)
 
-  const push = (next: Partial<{ q: string; project: string; entity: string; label: string; superseded: boolean }>) => {
-    const merged = { q: draft, project, entity, label, superseded, ...next }
+  const push = (next: Partial<{ q: string; project: string; entity: string; label: string; kind: string; superseded: boolean }>) => {
+    const merged = { q: draft, project, entity, label, kind, superseded, ...next }
     const params = new URLSearchParams()
     if (merged.q) params.set('q', merged.q)
     if (merged.project) params.set('project', merged.project)
     if (merged.entity) params.set('entity', merged.entity)
     if (merged.label) params.set('label', merged.label)
+    if (merged.kind) params.set('kind', merged.kind)
     if (merged.superseded) params.set('superseded', '1')
     committed.current = merged.q ?? ''
     startTransition(() => router.replace(`/knowledge?${params.toString()}`))
@@ -130,6 +133,22 @@ export const KnowledgeControls = ({
           ))}
         </Select>
 
+        <Select
+          size="sm"
+          value={searching ? '' : kind}
+          onChange={(e) => push({ kind: e.target.value })}
+          disabled={searching}
+          aria-label="Filter by kind"
+          className="max-w-[10rem]"
+        >
+          <option value="">Any kind</option>
+          {['fact', 'preference', 'decision', 'lesson', 'episode'].map((k) => (
+            <option key={k} value={k}>
+              {k}
+            </option>
+          ))}
+        </Select>
+
         <Checkbox
           checked={superseded}
           onChange={(e) => push({ superseded: e.target.checked })}
@@ -137,7 +156,7 @@ export const KnowledgeControls = ({
           labelClassName="shrink-0 whitespace-nowrap"
         />
 
-        {(q || project || entity || label || superseded) && (
+        {(q || project || entity || label || kind || superseded) && (
           <Button
             size="sm"
             variant="quiet"

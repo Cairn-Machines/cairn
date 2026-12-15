@@ -7,6 +7,8 @@ import { currentUser, listProjects } from '@/lib/data'
 import { countKnowledge, listKnowledge, supersededByInfo } from '@/lib/api/knowledge'
 import { listEntities } from '@/lib/api/entities'
 import { searchAll } from '@/lib/api/search'
+import { openProposals } from '@/lib/api/memory'
+import { MEMORY_KINDS } from '@/schemas/memory'
 import { MobileNavButton } from '@/components/mobile-nav-context'
 import { BrandName } from '@/components/brand'
 import { EmptyState } from '@/components/empty-state'
@@ -36,9 +38,11 @@ const KnowledgePage = async ({
     entity?: string
     label?: string
     superseded?: string
+    kind?: string
   }>
 }) => {
-  const { q = '', project = '', entity = '', label = '', superseded } = await searchParams
+  const { q = '', project = '', entity = '', label = '', superseded, kind: rawKind = '' } = await searchParams
+  const kind = (MEMORY_KINDS as readonly string[]).includes(rawKind) ? rawKind : ''
   const user = await currentUser()
   if (!user) redirect('/login')
 
@@ -48,11 +52,12 @@ const KnowledgePage = async ({
   // Fetched regardless of the active filters: it is the source of the label
   // vocabulary offered in the filter itself, which must not shrink to only
   // the labels already matching the current filter.
-  const [projects, entities, universe, total] = await Promise.all([
+  const [projects, entities, universe, total, proposals] = await Promise.all([
     listProjects(user.id),
     listEntities(user.id),
     listKnowledge(user.id, { limit: PAGE, includeSuperseded: true }),
     countKnowledge({ includeSuperseded }),
+    openProposals(),
   ])
   const labelUniverse = [...new Set(universe.flatMap((r) => r.labels))].sort()
 
@@ -60,7 +65,7 @@ const KnowledgePage = async ({
   let failure: string | null = null
   let widened = false
   // Whether what is on screen is a narrowing of the corpus rather than all of it.
-  const narrowed = query.length >= 2 || Boolean(project || entity || label)
+  const narrowed = query.length >= 2 || Boolean(project || entity || label || kind)
 
   const entityKeys = new Set(entities.map((e) => e.key))
 
@@ -105,11 +110,12 @@ const KnowledgePage = async ({
     }
   } else {
     const scoped =
-      project || entity || label
+      project || entity || label || kind
         ? await listKnowledge(user.id, {
             project: project || undefined,
             entity: entity || undefined,
             label: label || undefined,
+            kinds: kind ? [kind] : undefined,
             limit: PAGE,
             includeSuperseded,
           })
@@ -134,6 +140,7 @@ const KnowledgePage = async ({
       updatedAt: r.updated_at,
       superseded: Boolean(r.superseded_by),
       supersededByRef: r.superseded_by ? (supersededMap.get(r.superseded_by) ?? null) : null,
+      kind: r.kind,
     }))
   }
 
@@ -169,6 +176,12 @@ const KnowledgePage = async ({
             Given a border and an icon it reads as a control, which is what it
             is. */}
         <Link
+          href="/knowledge/proposals"
+          className="border-border bg-surface text-fg-muted hover:text-fg hover:border-border-strong hover:bg-surface-raised ml-3 flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-1 text-meta tabular-nums transition-colors duration-[var(--dur-1)]"
+        >
+          Proposals{proposals.length > 0 ? ` · ${proposals.length}` : ''}
+        </Link>
+        <Link
           href="/knowledge/graph"
           className="border-border bg-surface text-fg-muted hover:text-fg hover:border-border-strong hover:bg-surface-raised ml-3 flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-1 text-meta transition-colors duration-[var(--dur-1)]"
         >
@@ -182,6 +195,7 @@ const KnowledgePage = async ({
         project={project}
         entity={entity}
         label={label}
+        kind={kind}
         superseded={includeSuperseded}
         projects={projects.map((p) => ({ key: p.key, title: p.title }))}
         entities={entities.map((e) => ({ key: e.key, title: e.title }))}

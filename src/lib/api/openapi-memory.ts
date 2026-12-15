@@ -143,7 +143,7 @@ export const memoryPaths = ({ json, body, okResponse, errorResponse }: OpenapiHe
         { name: 'depth', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 3, default: 1 } },
         { name: 'kinds', in: 'query', schema: { type: 'string' } },
       ],
-      responses: { '200': okResponse('{ around, depth, truncated, nodes, edges }.'), '404': errorResponse },
+      responses: { '200': okResponse('{ around, centre, depth, truncated, nodes, edges }.'), '404': errorResponse },
     },
   },
 })

@@ -23,7 +23,12 @@ export const memoryGraph = async (around: string, depth = 1, kinds?: string[]) =
   const start = await resolveTarget(around)
   const nodes = new Map<string, MemoryGraphNode>()
   const edges = new Map<string, MemoryGraphEdge>()
-  const addNode = (node: MemoryGraphNode) => { if (!nodes.has(node.id) && nodes.size < GRAPH_NODE_CAP) nodes.set(node.id, node) }
+  // The first node seeded is the one asked about: the centre of the drawing.
+  let centre: string | null = null
+  const addNode = (node: MemoryGraphNode) => {
+    if (!nodes.has(node.id) && nodes.size < GRAPH_NODE_CAP) nodes.set(node.id, node)
+    centre ??= node.id
+  }
   const addEdge = (from: string, to: string, rel: string) => {
     if (!nodes.has(from) || !nodes.has(to) || from === to) return
     edges.set(`${from}|${rel}|${to}`, { from, to, rel })
@@ -160,6 +165,7 @@ export const memoryGraph = async (around: string, depth = 1, kinds?: string[]) =
   const list = [...nodes.values()].sort((a, b) => a.id.localeCompare(b.id))
   return {
     around: start.label,
+    centre,
     depth: Math.min(Math.max(depth, 1), 3),
     truncated: nodes.size >= GRAPH_NODE_CAP,
     nodes: list,

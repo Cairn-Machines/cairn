@@ -41,5 +41,23 @@ for (const { name, width, height } of WIDTHS) {
       await expect(page.getByRole('heading', { name: 'Nothing here yet' })).toBeVisible()
       expect(errors).toEqual([])
     })
+
+    test(`@smoke knowledge map, a neighbourhood and the proposals render at ${name}`, async ({ page }) => {
+      const errors = watchConsole(page)
+      await page.goto('/login')
+      await page.getByLabel('Email').fill(SMOKE_EMAIL)
+      await page.getByLabel('Password', { exact: true }).fill(SMOKE_PASSWORD)
+      await page.getByRole('button', { name: 'Sign in' }).click()
+      await page.waitForURL((url) => url.pathname === '/')
+      await page.goto('/knowledge/graph')
+      await expect(page.getByLabel('Around')).toBeVisible()
+      // Nothing is held about this record on a fresh database: the page says so.
+      await page.goto('/knowledge/graph?around=gh://example/repo/issue/1')
+      await expect(page.getByRole('heading', { name: /Around/ })).toBeVisible()
+      await page.goto('/knowledge/proposals')
+      await expect(page.getByRole('heading', { name: 'Proposals' })).toBeVisible()
+      await expect(page.getByText('Nothing proposed.')).toBeVisible()
+      expect(errors).toEqual([])
+    })
   })
 }
