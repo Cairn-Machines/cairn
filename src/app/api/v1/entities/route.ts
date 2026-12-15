@@ -3,19 +3,27 @@ import { route } from '@/lib/api/handler'
 import { ok, fail } from '@/lib/api/response'
 import { admin } from '@/lib/db/client'
 import { resolveProjectKeys } from '@/lib/api/entity-projects'
+import { recordActivity } from '@/lib/api/activity'
+import { anchorKeyFor, anchorProblem } from '@/lib/api/memory'
+import { anchorFields } from '@/schemas/memory'
 
 export const dynamic = 'force-dynamic'
 
 const entityCreate = z.object({
+  /** Derived from `ref` when not given. */
   key: z
     .string()
     .min(2)
     .max(40)
-    .regex(/^[a-z0-9]+(-[a-z0-9]+)*$/, 'Use lowercase words separated by single hyphens.'),
-  title: z.string().min(1).max(120),
+    .regex(/^[a-z0-9]+(-[a-z0-9]+)*$/, 'Use lowercase words separated by single hyphens.')
+    .optional(),
+  /** The key when not given. A person anchor takes none: it is held by reference only (C3). */
+  title: z.string().min(1).max(120).optional(),
   description: z.string().max(2_000).default(''),
   projects: z.array(z.string().min(1).max(10)).max(60).default([]),
-})
+  /** What the anchor stands for (0.27.0); grouping is what an entity always was. */
+  ...anchorFields,
+}).refine((v) => Boolean(v.key || v.ref), { message: 'Give a key, or the ref of the record it stands for.', path: ['key'] })
 
 /**
  * Entities, with the projects in each.
@@ -25,20 +33,23 @@ const entityCreate = z.object({
  * business AND sits on a stack, and a fact can be true for either reason.
  */
 export const GET = route({
-  handler: async () => {
+  handler: async ({ url }) => {
     const { data, error } = await admin()
       .from('entities')
-      .select('id, key, title, description, project_entities(project:projects(key))')
+      .select('id, key, title, description, kind, ref, project_entities(project:projects(key))')
       .order('key')
 
     if (error) return fail('internal_error', error.message)
+    const kind = url.searchParams.get('kind')
 
     return ok({
-      count: (data ?? []).length,
-      results: (data ?? []).map((e) => ({
+      count: (data ?? []).filter((e) => !kind || e.kind === kind).length,
+      results: (data ?? []).filter((e) => !kind || e.kind === kind).map((e) => ({
         key: e.key,
         title: e.title,
         description: e.description,
+        kind: e.kind ?? 'grouping',
+        ref: e.ref ?? null,
         projects: ((e.project_entities ?? []) as unknown as {
           project: { key: string } | { key: string }[] | null
         }[])
@@ -54,19 +65,41 @@ export const POST = route({
   schema: entityCreate,
   secretFields: ['title', 'description'],
   handler: async ({ actor, body }) => {
+    const kind = body.kind ?? 'grouping'
+    const ref = body.ref?.trim() ?? null
+    const key = body.key ?? anchorKeyFor(ref ?? '')
+    const problem = anchorProblem({
+      kind, key, title: body.title ?? key, description: body.description, ref,
+      titleGiven: body.title !== undefined && body.title !== key,
+    })
+    if (problem) return fail('validation_failed', problem)
+
     const { data, error } = await admin()
       .from('entities')
       .insert({
         owner_user_id: actor.userId,
-        key: body.key,
-        title: body.title,
+        key,
+        title: body.title ?? key,
         description: body.description,
+        kind,
+        ref,
       })
-      .select('id, key, title')
+      .select('id, key, title, kind, ref')
       .single()
 
     if (error) {
-      return fail(error.code === '23505' ? 'conflict' : 'internal_error', error.message)
+      const taken = error.code === '23505'
+      return fail(taken ? 'conflict' : 'internal_error', taken && ref
+        ? `An anchor already stands for ${ref}, or the key ${key} is taken: cairn about ${ref}.`
+        : error.message)
+    }
+    if (kind !== 'grouping' || ref) {
+      await recordActivity([{
+        actor_type: actor.actorType,
+        actor_id: actor.actorId,
+        event: 'anchor_created',
+        data: { key, kind, ...(ref ? { ref } : {}) },
+      }], actor.userId, actor.host)
     }
 
     if (body.projects.length > 0) {
@@ -113,10 +146,22 @@ export const PATCH = route({
   handler: async ({ body }) => {
     const { data: entity } = await admin()
       .from('entities')
-      .select('id')
+      .select('id, key, kind, ref, title, description')
       .eq('key', body.key.toLowerCase())
       .maybeSingle()
     if (!entity) return fail('not_found', `No entity "${body.key}".`)
+
+    if (body.title !== undefined || body.description !== undefined) {
+      const problem = anchorProblem({
+        kind: entity.kind as string,
+        key: entity.key as string,
+        title: body.title ?? (entity.title as string),
+        description: body.description ?? (entity.description as string),
+        ref: (entity.ref as string | null) ?? null,
+        titleGiven: body.title !== undefined && body.title !== entity.key,
+      })
+      if (problem) return fail('validation_failed', problem)
+    }
 
     if (
       body.title !== undefined ||

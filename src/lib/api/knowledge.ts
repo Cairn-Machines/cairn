@@ -20,7 +20,8 @@ import { projectIdForFormerKey } from './project-keys'
 
 const COLUMNS =
   'id, slug, title, body, labels, verified_at, superseded_by, actor_type, actor_id, ' +
-  'source_task_id, source_session_id, source_session_ref, created_at, updated_at'
+  'source_task_id, source_session_id, source_session_ref, created_at, updated_at, ' +
+  'kind, state, source, expires_at'
 
 export type KnowledgeRow = {
   id: string
@@ -42,6 +43,77 @@ export type KnowledgeRow = {
   entities?: string[]
   /** How specifically this applies here. Narrower wins when both are relevant. */
   scope?: 'project' | 'entity' | 'global'
+  /** The memory layer (094): what it is, whether it is live, and who wrote it when not this workspace. */
+  kind?: string
+  state?: string
+  source?: string | null
+  expires_at?: string | null
+  /** Person and agent scopes, and what it is about (links of rel `about`), as their addresses. */
+  people?: string[]
+  agents?: string[]
+  about?: string[]
+}
+
+/** A target a memory is about, resolved to exactly one of these. */
+export type AboutTarget =
+  | { entityId: string } | { uri: string } | { knowledgeId: string } | { taskId: string } | { subjectId: string }
+
+/** What a memory write adds to a knowledge write, already resolved and checked (src/lib/api/memory.ts). */
+export type MemoryExtras = {
+  kind?: string
+  state?: string
+  source?: string | null
+  expiresAt?: string | null
+  /** User ids. Replaced wholesale when given. */
+  people?: string[]
+  /** Agent names. Replaced wholesale when given. */
+  agents?: string[]
+  /** Replaces the explicit `about` links when given. */
+  about?: AboutTarget[]
+}
+
+const ABOUT_COLUMN = {
+  entityId: 'target_entity_id',
+  uri: 'target_uri',
+  knowledgeId: 'target_knowledge_id',
+  taskId: 'target_task_id',
+  subjectId: 'target_subject_id',
+} as const
+
+/** Person, agent and about rows for one entry, inside the write's transaction. */
+const writeMemoryScopes = async (client: PoolClient, actor: Actor, knowledgeId: string, extras: MemoryExtras) => {
+  if (extras.people !== undefined) {
+    await client.query('delete from knowledge_people where knowledge_id = $1', [knowledgeId])
+    if (extras.people.length > 0) {
+      await client.query(
+        `insert into knowledge_people (knowledge_id, user_id) select $1, unnest($2::uuid[]) on conflict do nothing`,
+        [knowledgeId, extras.people],
+      )
+    }
+  }
+  if (extras.agents !== undefined) {
+    await client.query('delete from knowledge_agents where knowledge_id = $1', [knowledgeId])
+    if (extras.agents.length > 0) {
+      await client.query(
+        `insert into knowledge_agents (knowledge_id, agent_name) select $1, unnest($2::text[]) on conflict do nothing`,
+        [knowledgeId, extras.agents],
+      )
+    }
+  }
+  if (extras.about !== undefined) {
+    await client.query(
+      `delete from knowledge_links where knowledge_id = $1 and rel = 'about' and origin = 'explicit'`,
+      [knowledgeId],
+    )
+    for (const target of extras.about) {
+      const [key, value] = Object.entries(target)[0] as [keyof typeof ABOUT_COLUMN, string]
+      await client.query(
+        `insert into knowledge_links (knowledge_id, rel, ${ABOUT_COLUMN[key]}, origin, actor_type, actor_id)
+         values ($1, 'about', $2, 'explicit', $3, $4) on conflict do nothing`,
+        [knowledgeId, value, actor.actorType, actor.actorId],
+      )
+    }
+  }
 }
 
 /** Entity keys -> ids. Unknown keys are reported, never invented. */
@@ -137,13 +209,51 @@ const entityKeysFor = async (ids: string[]): Promise<Map<string, string[]>> => {
   return out
 }
 
+/**
+ * Person and agent scopes and `about` targets, as addresses a reader can use:
+ * the anchor's URI (or key), the URI, the slug, the task ref, LAB-n.
+ */
+const memoryScopesFor = async (ids: string[]) => {
+  const people = new Map<string, string[]>()
+  const agents = new Map<string, string[]>()
+  const about = new Map<string, string[]>()
+  if (ids.length === 0) return { people, agents, about }
+  const add = (map: Map<string, string[]>, id: string, value: string | null) => {
+    if (value) map.set(id, [...(map.get(id) ?? []), value])
+  }
+  const [p, a, l] = await Promise.all([
+    pool().query<{ knowledge_id: string; user_id: string }>(
+      'select knowledge_id, user_id from knowledge_people where knowledge_id = any($1::uuid[])', [ids]),
+    pool().query<{ knowledge_id: string; agent_name: string }>(
+      'select knowledge_id, agent_name from knowledge_agents where knowledge_id = any($1::uuid[])', [ids]),
+    pool().query<{ knowledge_id: string; target: string | null }>(
+      `select l.knowledge_id,
+              coalesce(l.target_uri, e.ref, e.key, k.slug, p.key || '-' || t.number, 'LAB-' || s.number) as target
+         from knowledge_links l
+         left join entities e on e.id = l.target_entity_id
+         left join knowledge k on k.id = l.target_knowledge_id
+         left join tasks t on t.id = l.target_task_id
+         left join projects p on p.id = t.project_id
+         left join subjects s on s.id = l.target_subject_id
+        where l.knowledge_id = any($1::uuid[]) and l.rel = 'about'
+        order by 2`, [ids]),
+  ])
+  for (const row of p.rows) add(people, row.knowledge_id, row.user_id)
+  for (const row of a.rows) add(agents, row.knowledge_id, row.agent_name)
+  for (const row of l.rows) add(about, row.knowledge_id, row.target)
+  return { people, agents, about }
+}
+
 const withProjects = async (rows: KnowledgeRow[]): Promise<KnowledgeRow[]> => {
   const ids = rows.map((r) => r.id)
-  const [projects, entities] = await Promise.all([projectKeysFor(ids), entityKeysFor(ids)])
+  const [projects, entities, scopes] = await Promise.all([projectKeysFor(ids), entityKeysFor(ids), memoryScopesFor(ids)])
   return rows.map((r) => ({
     ...r,
     projects: projects.get(r.id) ?? [],
     entities: entities.get(r.id) ?? [],
+    people: scopes.people.get(r.id) ?? [],
+    agents: scopes.agents.get(r.id) ?? [],
+    about: scopes.about.get(r.id) ?? [],
   }))
 }
 
@@ -176,7 +286,7 @@ export const entitiesForProject = async (_userId: string, key: string): Promise<
 export const countKnowledge = async (
   filters: { includeSuperseded?: boolean } = {},
 ): Promise<number> => {
-  let q = admin().from('knowledge').select('id', { count: 'exact', head: true })
+  let q = admin().from('knowledge').select('id', { count: 'exact', head: true }).eq('state', 'active')
   if (!filters.includeSuperseded) q = q.is('superseded_by', null)
   const { count, error } = await q
   if (error) throw new Error(error.message)
@@ -191,6 +301,12 @@ export const listKnowledge = async (
     label?: string
     limit: number
     includeSuperseded?: boolean
+    /** Only these kinds (094). Absent: every kind. */
+    kinds?: string[]
+    /** Which states to list. Absent: only active memories, so a proposal never reads as a fact. */
+    states?: string[]
+    /** What a session briefing must never be handed: entries another system wrote (C7). */
+    excludeSources?: string[]
   },
 ): Promise<KnowledgeRow[]> => {
   // Narrowing by entity happens here, in the query, for the same reason the
@@ -217,6 +333,9 @@ export const listKnowledge = async (
     if (filters.label) q = q.contains('labels', [filters.label])
     if (!filters.includeSuperseded) q = q.is('superseded_by', null)
     if (filterToEntity) q = q.in('id', filterToEntity)
+    q = q.in('state', filters.states ?? ['active'])
+    if (filters.kinds) q = q.in('kind', filters.kinds)
+    for (const source of filters.excludeSources ?? []) q = q.or(`source.is.null,source.neq.${source}`)
     return q
   }
 
@@ -302,18 +421,18 @@ const knowledgeForEntitiesOf = async (userId: string, projectKey: string): Promi
  * applied and did nothing.
  */
 const globalIds = async (_userId: string): Promise<string[]> => {
-  const { data, error } = await admin()
-    .from('knowledge')
-    .select('id, knowledge_projects(knowledge_id), knowledge_entities(knowledge_id)')
-  if (error) throw new Error(error.message)
-
-  return (data ?? [])
-    .filter(
-      (r) =>
-        ((r.knowledge_projects as unknown[]) ?? []).length === 0 &&
-        ((r.knowledge_entities as unknown[]) ?? []).length === 0,
-    )
-    .map((r) => r.id as string)
+  // A memory scoped to a person or an agent, or about one thing, is not true
+  // everywhere either (094): leaving those tables out would put every
+  // person's preference in front of every project.
+  const { rows } = await pool().query<{ id: string }>(
+    `select k.id from knowledge k
+      where not exists (select 1 from knowledge_projects x where x.knowledge_id = k.id)
+        and not exists (select 1 from knowledge_entities x where x.knowledge_id = k.id)
+        and not exists (select 1 from knowledge_people x where x.knowledge_id = k.id)
+        and not exists (select 1 from knowledge_agents x where x.knowledge_id = k.id)
+        and not exists (select 1 from knowledge_links x where x.knowledge_id = k.id and x.rel = 'about')`,
+  )
+  return rows.map((r) => r.id)
 }
 
 export const getKnowledge = async (_userId: string, slug: string): Promise<KnowledgeRow | null> => {
@@ -380,7 +499,7 @@ export const inferProvenance = async (
   }
 }
 
-export const createKnowledge = async (actor: Actor, input: KnowledgeCreate) => {
+export const createKnowledge = async (actor: Actor, input: KnowledgeCreate, extras: MemoryExtras = {}) => {
   const slug = input.slug ?? slugify(input.title)
   if (!slug) throw new Error('Could not derive a slug from that title; pass --slug.')
 
@@ -409,11 +528,13 @@ export const createKnowledge = async (actor: Actor, input: KnowledgeCreate) => {
       const inserted = await client.query(
         `insert into knowledge
           (owner_user_id, slug, title, body, labels, actor_type, actor_id,
-           source_task_id, source_session_id, source_session_ref, verified_at)
-         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning *`,
+           source_task_id, source_session_id, source_session_ref, verified_at,
+           kind, state, source, expires_at)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) returning *`,
         [actor.userId, slug, input.title, input.body, input.labels, actor.actorType,
           actor.actorId, provenance.taskId, provenance.sessionId, actor.sessionId,
-          input.verified ? new Date().toISOString() : null],
+          input.verified ? new Date().toISOString() : null,
+          extras.kind ?? 'fact', extras.state ?? 'active', extras.source ?? null, extras.expiresAt ?? null],
       )
       const row = inserted.rows[0] as KnowledgeRow
       if (ids.length > 0) {
@@ -429,6 +550,7 @@ export const createKnowledge = async (actor: Actor, input: KnowledgeCreate) => {
         )
       }
       await replaceExplicitFiles(client, row.id, input.files)
+      await writeMemoryScopes(client, actor, row.id, extras)
       return normalizeDatabaseValue(row) as KnowledgeRow
     })
   } catch (error) {
@@ -594,7 +716,7 @@ export const knowledgeRevisions = async (
   return { entry, revisions: (data ?? []) as unknown as KnowledgeRevision[] }
 }
 
-export const updateKnowledge = async (actor: Actor, slug: string, patch: KnowledgeUpdate) => {
+export const updateKnowledge = async (actor: Actor, slug: string, patch: KnowledgeUpdate, extras: MemoryExtras = {}) => {
   const existing = await getKnowledge(actor.userId, slug)
   if (!existing) return null
 
@@ -605,6 +727,11 @@ export const updateKnowledge = async (actor: Actor, slug: string, patch: Knowled
   if (patch.verified !== undefined) {
     fields.verified_at = patch.verified ? new Date().toISOString() : null
   }
+  if (extras.kind !== undefined) fields.kind = extras.kind
+  if (extras.state !== undefined) fields.state = extras.state
+  // Set, never cleared: once another system wrote into an entry, that stays said (C7).
+  if (extras.source) fields.source = extras.source
+  if (extras.expiresAt !== undefined) fields.expires_at = extras.expiresAt
 
   if (patch.supersededBy !== undefined) {
     if (patch.supersededBy === null) {
@@ -640,7 +767,7 @@ export const updateKnowledge = async (actor: Actor, slug: string, patch: Knowled
 
     if (Object.keys(fields).length > 0) {
       const columns = Object.keys(fields)
-      const allowed = new Set(['title', 'body', 'labels', 'verified_at', 'superseded_by'])
+      const allowed = new Set(['title', 'body', 'labels', 'verified_at', 'superseded_by', 'kind', 'state', 'source', 'expires_at'])
       if (columns.some((column) => !allowed.has(column))) throw new Error('Unsafe knowledge update field')
       const values = Object.values(fields)
       const assignments = columns.map((column, index) => `"${column}" = $${index + 1}`).join(', ')
@@ -660,6 +787,7 @@ export const updateKnowledge = async (actor: Actor, slug: string, patch: Knowled
       }
     }
     await replaceExplicitFiles(client, existing.id, patch.files)
+    await writeMemoryScopes(client, actor, existing.id, extras)
     if (projectIds !== undefined) {
       await client.query('delete from knowledge_projects where knowledge_id = $1', [existing.id])
       if (projectIds.length > 0) {

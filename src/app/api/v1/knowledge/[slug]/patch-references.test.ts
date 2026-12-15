@@ -24,6 +24,13 @@ vi.mock('@/lib/api/search-events', () => ({
 
 vi.mock('@/lib/api/activity', () => ({ recordActivity: vi.fn() }))
 
+// The memory checks reach the database; this file is about references.
+vi.mock('@/lib/api/memory', () => ({
+  MemoryRefusal: class extends Error {},
+  prepareMemory: async () => ({ extras: {}, about: [] }),
+  forgetKnowledge: vi.fn(),
+}))
+
 // Keep the real resolver — it is what is under test — and stub only the store.
 vi.mock('@/lib/api/knowledge-graph', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api/knowledge-graph')>()),

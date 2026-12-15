@@ -1,4 +1,4 @@
-import { admin } from '@/lib/db/client'
+import { admin, pool } from '@/lib/db/client'
 import type { Actor } from './auth'
 import { listKnowledge } from './knowledge'
 import { stalenessFor } from './staleness'
@@ -103,6 +103,13 @@ export type ContextPayload = {
     agent: string | null
   } | null
   knowledge: { slug: string; title: string; scope: string; stale: boolean }[]
+  /**
+   * The caller's own preferences (0.27.0, C10): memories of kind preference
+   * scoped to this person, written by their own key. Only theirs, and never
+   * one another system wrote: a session holds a shell, and what is injected
+   * here reads as standing instructions.
+   */
+  preferences: { slug: string; title: string }[]
   staleClaims: { ref: string; title: string; claimedBy: string; heldFor: string }[]
   file?: FileContext
   /**
@@ -376,7 +383,15 @@ export const buildContext = async (
   }
 
   // --- what is known here, plus what is known everywhere ----------------
-  const rows = await listKnowledge(actor.userId, { project: project ?? undefined, limit: 12 })
+  // Never an episode, a proposal or an entry Cairn OS wrote (C7): those are
+  // recalled on request, never put in front of a session.
+  const rows = await listKnowledge(actor.userId, {
+    project: project ?? undefined,
+    limit: 12,
+    kinds: ['fact', 'decision', 'lesson', 'preference'],
+    excludeSources: ['cairn-os'],
+  })
+  const preferences = await ownPreferences(actor.userId)
   // Marked where it is read. A fact whose files several sessions have reworked
   // since it was confirmed still reads exactly like one confirmed this morning,
   // which is how half a dozen Supabase entries outlived the stack they described.
@@ -443,10 +458,27 @@ export const buildContext = async (
     unattended,
     lastSession,
     knowledge,
+    preferences,
     staleClaims,
     file,
     ...(lab ? { lab } : {}),
   }
+}
+
+/** How many of the caller's own preferences the briefing carries. */
+export const PREFERENCES_SHOWN = 8
+
+const ownPreferences = async (userId: string): Promise<ContextPayload['preferences']> => {
+  const { rows } = await pool().query<{ slug: string; title: string }>(
+    `select k.slug, k.title from knowledge k
+       join knowledge_people kp on kp.knowledge_id = k.id and kp.user_id = $1
+      where k.kind = 'preference' and k.state = 'active' and k.superseded_by is null
+        and (k.source is null or k.source <> 'cairn-os')
+        and (k.expires_at is null or k.expires_at > now())
+      order by k.updated_at desc limit $2`,
+    [userId, PREFERENCES_SHOWN],
+  )
+  return rows
 }
 
 const lastNoteTimes = async (taskIds: string[]): Promise<Map<string, string>> => {

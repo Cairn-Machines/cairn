@@ -1,0 +1,168 @@
+import { pool } from '@/lib/db/client'
+import { resolveTarget } from './memory'
+
+/**
+ * The neighbourhood of one thing, as nodes and typed edges (0.27.0): memories
+ * by kind, anchors by kind, tasks, subjects, projects, sessions and URIs,
+ * joined by knowledge_links, scope rows, a memory's source task and session,
+ * task dependencies and parents. Breadth-first to a depth of three at most,
+ * and bounded, so a hub cannot return the whole store.
+ */
+
+export type GraphNodeType = 'memory' | 'anchor' | 'task' | 'subject' | 'project' | 'session' | 'uri'
+export type MemoryGraphNode = { id: string; type: GraphNodeType; label: string; kind?: string; state?: string }
+export type MemoryGraphEdge = { from: string; to: string; rel: string }
+
+export const GRAPH_NODE_CAP = 300
+
+type Frontier = { memory: Set<string>; task: Set<string>; anchor: Set<string>; subject: Set<string>; uri: Set<string> }
+
+const empty = (): Frontier => ({ memory: new Set(), task: new Set(), anchor: new Set(), subject: new Set(), uri: new Set() })
+
+export const memoryGraph = async (around: string, depth = 1, kinds?: string[]) => {
+  const start = await resolveTarget(around)
+  const nodes = new Map<string, MemoryGraphNode>()
+  const edges = new Map<string, MemoryGraphEdge>()
+  const addNode = (node: MemoryGraphNode) => { if (!nodes.has(node.id) && nodes.size < GRAPH_NODE_CAP) nodes.set(node.id, node) }
+  const addEdge = (from: string, to: string, rel: string) => {
+    if (!nodes.has(from) || !nodes.has(to) || from === to) return
+    edges.set(`${from}|${rel}|${to}`, { from, to, rel })
+  }
+
+  let frontier = empty()
+  const t = start.target
+  if ('knowledgeId' in t) frontier.memory.add(t.knowledgeId)
+  else if ('taskId' in t) frontier.task.add(t.taskId)
+  else if ('entityId' in t) frontier.anchor.add(t.entityId)
+  else if ('subjectId' in t) frontier.subject.add(t.subjectId)
+  else frontier.uri.add(t.uri)
+
+  const memoryNode = (r: Record<string, unknown>): MemoryGraphNode =>
+    ({ id: `k:${r.slug}`, type: 'memory', label: r.title as string, kind: r.kind as string, state: r.state as string })
+  const keep = (r: Record<string, unknown>) => !kinds || kinds.includes(r.kind as string)
+
+  // Seed the start node itself.
+  if (frontier.memory.size) {
+    const { rows } = await pool().query('select slug, title, kind, state from knowledge where id = any($1::uuid[])', [[...frontier.memory]])
+    rows.forEach((r) => addNode(memoryNode(r)))
+  }
+  if (frontier.task.size) {
+    const { rows } = await pool().query(`select p.key || '-' || t.number as ref, t.title from tasks t join projects p on p.id = t.project_id where t.id = any($1::uuid[])`, [[...frontier.task]])
+    rows.forEach((r) => addNode({ id: `t:${r.ref}`, type: 'task', label: r.title }))
+  }
+  if (frontier.anchor.size) {
+    const { rows } = await pool().query('select key, kind, title, ref from entities where id = any($1::uuid[])', [[...frontier.anchor]])
+    rows.forEach((r) => addNode({ id: `a:${r.key}`, type: 'anchor', label: r.ref ?? r.title, kind: r.kind }))
+  }
+  if (frontier.subject.size) {
+    const { rows } = await pool().query(`select 'LAB-' || number as ref, title from subjects where id = any($1::uuid[])`, [[...frontier.subject]])
+    rows.forEach((r) => addNode({ id: `s:${r.ref}`, type: 'subject', label: r.title }))
+  }
+  frontier.uri.forEach((u) => addNode({ id: `u:${u}`, type: 'uri', label: u }))
+
+  const seen = { memory: new Set<string>(), task: new Set<string>(), anchor: new Set<string>(), subject: new Set<string>(), uri: new Set<string>() }
+  for (let level = 0; level < Math.min(Math.max(depth, 1), 3); level += 1) {
+    const next = empty()
+    const memIds = [...frontier.memory].filter((id) => !seen.memory.has(id))
+    const taskIds = [...frontier.task].filter((id) => !seen.task.has(id))
+    const anchorIds = [...frontier.anchor].filter((id) => !seen.anchor.has(id))
+    const subjectIds = [...frontier.subject].filter((id) => !seen.subject.has(id))
+    const uris = [...frontier.uri].filter((u) => !seen.uri.has(u))
+    memIds.forEach((id) => seen.memory.add(id)); taskIds.forEach((id) => seen.task.add(id))
+    anchorIds.forEach((id) => seen.anchor.add(id)); subjectIds.forEach((id) => seen.subject.add(id)); uris.forEach((u) => seen.uri.add(u))
+
+    // Links out of and into memories, and links into tasks, anchors, subjects and URIs.
+    const { rows: links } = await pool().query(
+      `select l.rel, k.id as src_id, k.slug as src_slug, k.title as src_title, k.kind as src_kind, k.state as src_state,
+              tk.id as tk_id, tk.slug as tk_slug, tk.title as tk_title, tk.kind as tk_kind, tk.state as tk_state,
+              t.id as t_id, p.key || '-' || t.number as t_ref, t.title as t_title,
+              e.id as e_id, e.key as e_key, e.kind as e_kind, coalesce(e.ref, e.title) as e_label,
+              s.id as s_id, 'LAB-' || s.number as s_ref, s.title as s_title,
+              se.id as se_id, se.external_id as se_ext, l.target_uri
+         from knowledge_links l
+         join knowledge k on k.id = l.knowledge_id
+         left join knowledge tk on tk.id = l.target_knowledge_id
+         left join tasks t on t.id = l.target_task_id
+         left join projects p on p.id = t.project_id
+         left join entities e on e.id = l.target_entity_id
+         left join subjects s on s.id = l.target_subject_id
+         left join sessions se on se.id = l.target_session_id
+        where l.knowledge_id = any($1::uuid[]) or l.target_knowledge_id = any($1::uuid[])
+           or l.target_task_id = any($2::uuid[]) or l.target_entity_id = any($3::uuid[])
+           or l.target_subject_id = any($4::uuid[]) or l.target_uri = any($5::text[])
+        limit 2000`,
+      [memIds, taskIds, anchorIds, subjectIds, uris])
+    for (const r of links) {
+      const src = { slug: r.src_slug, title: r.src_title, kind: r.src_kind, state: r.src_state }
+      if (!keep(src)) continue
+      addNode(memoryNode(src)); next.memory.add(r.src_id)
+      let to: string | null = null
+      if (r.tk_id) { if (!keep({ kind: r.tk_kind })) continue; addNode(memoryNode({ slug: r.tk_slug, title: r.tk_title, kind: r.tk_kind, state: r.tk_state })); to = `k:${r.tk_slug}`; next.memory.add(r.tk_id) }
+      else if (r.t_id) { addNode({ id: `t:${r.t_ref}`, type: 'task', label: r.t_title }); to = `t:${r.t_ref}`; next.task.add(r.t_id) }
+      else if (r.e_id) { addNode({ id: `a:${r.e_key}`, type: 'anchor', label: r.e_label, kind: r.e_kind }); to = `a:${r.e_key}`; next.anchor.add(r.e_id) }
+      else if (r.s_id) { addNode({ id: `s:${r.s_ref}`, type: 'subject', label: r.s_title }); to = `s:${r.s_ref}`; next.subject.add(r.s_id) }
+      else if (r.se_id) { addNode({ id: `se:${r.se_ext ?? r.se_id}`, type: 'session', label: r.se_ext ?? r.se_id }); to = `se:${r.se_ext ?? r.se_id}` }
+      else if (r.target_uri) { addNode({ id: `u:${r.target_uri}`, type: 'uri', label: r.target_uri }); to = `u:${r.target_uri}`; next.uri.add(r.target_uri) }
+      if (to) addEdge(`k:${r.src_slug}`, to, r.rel)
+    }
+
+    // Scope rows and the work a memory was learned on.
+    if (memIds.length || anchorIds.length) {
+      const { rows: anchored } = await pool().query(
+        `select k.id as k_id, k.slug, k.title, k.kind, k.state, e.id as e_id, e.key, e.kind as e_kind, coalesce(e.ref, e.title) as e_label
+           from knowledge_entities ke join knowledge k on k.id = ke.knowledge_id join entities e on e.id = ke.entity_id
+          where ke.knowledge_id = any($1::uuid[]) or ke.entity_id = any($2::uuid[]) limit 1000`, [memIds, anchorIds])
+      for (const r of anchored) {
+        if (!keep(r)) continue
+        addNode(memoryNode(r)); addNode({ id: `a:${r.key}`, type: 'anchor', label: r.e_label, kind: r.e_kind })
+        addEdge(`k:${r.slug}`, `a:${r.key}`, 'scoped_to'); next.memory.add(r.k_id); next.anchor.add(r.e_id)
+      }
+      const { rows: projects } = await pool().query(
+        `select k.slug, p.key from knowledge_projects kp join knowledge k on k.id = kp.knowledge_id join projects p on p.id = kp.project_id
+          where kp.knowledge_id = any($1::uuid[])
+         union
+         select k.slug, p.key from project_entities pe join entities e on e.id = pe.entity_id join projects p on p.id = pe.project_id
+           cross join lateral (select 'a:' || e.key as slug) k
+          where pe.entity_id = any($2::uuid[])`, [memIds, anchorIds])
+      for (const r of projects) {
+        addNode({ id: `p:${r.key}`, type: 'project', label: r.key })
+        addEdge(r.slug.startsWith('a:') ? r.slug : `k:${r.slug}`, `p:${r.key}`, r.slug.startsWith('a:') ? 'groups' : 'scoped_to')
+      }
+      const { rows: sources } = await pool().query(
+        `select k.slug, t.id as t_id, p.key || '-' || t.number as ref, t.title
+           from knowledge k join tasks t on t.id = k.source_task_id join projects p on p.id = t.project_id
+          where k.id = any($1::uuid[])`, [memIds])
+      for (const r of sources) {
+        addNode({ id: `t:${r.ref}`, type: 'task', label: r.title }); addEdge(`k:${r.slug}`, `t:${r.ref}`, 'learned_on'); next.task.add(r.t_id)
+      }
+    }
+    if (taskIds.length) {
+      const { rows: deps } = await pool().query(
+        `select a.id as a_id, pa.key || '-' || a.number as a_ref, a.title as a_title,
+                b.id as b_id, pb.key || '-' || b.number as b_ref, b.title as b_title, 'blocks' as rel
+           from task_deps d join tasks a on a.id = d.blocking_id join projects pa on pa.id = a.project_id
+           join tasks b on b.id = d.blocked_id join projects pb on pb.id = b.project_id
+          where d.blocking_id = any($1::uuid[]) or d.blocked_id = any($1::uuid[])
+         union all
+         select c.id, pc.key || '-' || c.number, c.title, par.id, pp.key || '-' || par.number, par.title, 'child_of'
+           from tasks c join projects pc on pc.id = c.project_id
+           join tasks par on par.id = c.parent_id join projects pp on pp.id = par.project_id
+          where c.id = any($1::uuid[]) or c.parent_id = any($1::uuid[])
+          limit 1000`, [taskIds])
+      for (const r of deps) {
+        addNode({ id: `t:${r.a_ref}`, type: 'task', label: r.a_title }); addNode({ id: `t:${r.b_ref}`, type: 'task', label: r.b_title })
+        addEdge(`t:${r.a_ref}`, `t:${r.b_ref}`, r.rel); next.task.add(r.a_id); next.task.add(r.b_id)
+      }
+    }
+    frontier = next
+  }
+
+  const list = [...nodes.values()].sort((a, b) => a.id.localeCompare(b.id))
+  return {
+    around: start.label,
+    depth: Math.min(Math.max(depth, 1), 3),
+    truncated: nodes.size >= GRAPH_NODE_CAP,
+    nodes: list,
+    edges: [...edges.values()].sort((a, b) => `${a.from}${a.rel}${a.to}`.localeCompare(`${b.from}${b.rel}${b.to}`)),
+  }
+}
