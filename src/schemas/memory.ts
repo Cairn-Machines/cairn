@@ -17,7 +17,7 @@ export const WRITABLE_KINDS = ['fact', 'preference', 'decision', 'lesson'] as co
 export const MEMORY_STATES = ['active', 'proposed', 'archived'] as const
 export type MemoryState = (typeof MEMORY_STATES)[number]
 
-export const ANCHOR_KINDS = ['grouping', 'person', 'organisation', 'lead', 'project', 'system'] as const
+export const ANCHOR_KINDS = ['grouping', 'person', 'organisation', 'lead', 'project', 'system', 'subject'] as const
 export type AnchorKind = (typeof ANCHOR_KINDS)[number]
 
 /** Anchors about people or businesses: personal data is refused on them and on what is about them. */
@@ -29,13 +29,50 @@ export type LinkRel = (typeof LINK_RELS)[number]
 /** Same as the CHECK in 094. */
 export const URI_PATTERN = /^[a-z][a-z0-9+.-]{1,15}:\/\/\S{1,400}$/
 
-export const COS_KINDS = ['client', 'lead', 'project', 'subject', 'entry', 'member', 'meeting', 'document'] as const
+export const COS_KINDS = ['org', 'client', 'lead', 'project', 'subject', 'entry', 'member', 'meeting', 'document'] as const
+export type CosKind = (typeof COS_KINDS)[number]
+
+/**
+ * The company records Cairn OS anchors here (COS-2417): the organisation, a
+ * member, a client, a lead, a chantier (project) and a subject. A fact about
+ * one of them is company memory and lives in Cairn OS; Croft keeps code.
+ * « Say what it is about; the address picks the store. »
+ */
+export const COMPANY_RECORD_KINDS: ReadonlySet<string> = new Set(['org', 'member', 'client', 'lead', 'project', 'subject'])
+
+/**
+ * A session joined to one of these (explicitly, by a cairn-os command or
+ * through a task) is a company session: Croft keeps a stub, its words stay in
+ * Cairn OS. A chantier or the organisation alone does not make one: every
+ * coding session of a product joins its chantier.
+ */
+export const STUB_RECORD_KINDS: ReadonlySet<string> = new Set(['member', 'client', 'lead', 'subject'])
+
+/** The anchor kind each Cairn OS record kind takes. */
+export const ANCHOR_KIND_OF_COS: Readonly<Partial<Record<CosKind, AnchorKind>>> = {
+  org: 'organisation',
+  member: 'person',
+  client: 'organisation',
+  lead: 'lead',
+  project: 'project',
+  subject: 'subject',
+}
+
+/** The short ref people type for a record: P-12, L-3, C-4, R-7, M-2, ORG. Same as the CHECK in 104. */
+export const ANCHOR_ALIAS = /^[A-Z]{1,6}(-[0-9]{1,9})?$/
+
+/** The cos kind a URI names, or null for anything else. */
+export const cosKindOf = (raw: string | null | undefined): CosKind | null => {
+  if (!raw) return null
+  const parsed = parseMemoryUri(raw)
+  return !isUriError(parsed) && parsed.scheme === 'cos' && 'ledger' in parsed ? parsed.kind : null
+}
 
 /** The systems whose records Croft refers to and never copies. */
 export const RECORD_SCHEMES: ReadonlySet<string> = new Set(['cos', 'quarry'])
 
 export type MemoryUri =
-  | { scheme: 'cos'; uri: string; ledger: string; kind: (typeof COS_KINDS)[number]; id: string }
+  | { scheme: 'cos'; uri: string; ledger: string; kind: CosKind; id: string }
   | { scheme: 'quarry'; uri: string; instance: string; kind: 'lead' | 'deal'; id: string }
   | { scheme: 'croft'; uri: string; instance: string; ref: string }
   | { scheme: 'gh'; uri: string; owner: string; repo: string; kind: 'issue' | 'pull'; number: number }
@@ -67,7 +104,7 @@ export const parseMemoryUri = (raw: string): MemoryUri | { error: string } => {
     if (!(COS_KINDS as readonly string[]).includes(kind)) {
       return { error: `"${uri}": unknown Cairn OS kind "${kind}"; one of ${COS_KINDS.join(', ')}.` }
     }
-    return { scheme, uri, ledger, kind: kind as (typeof COS_KINDS)[number], id }
+    return { scheme, uri, ledger, kind: kind as CosKind, id }
   }
   if (scheme === 'quarry') {
     const [instance, kind, id, ...extra] = parts
@@ -110,7 +147,7 @@ export const ownerOf = (raw: string): string => {
   const parsed = parseMemoryUri(raw)
   if (isUriError(parsed)) return raw
   if (parsed.scheme === 'cos' && 'ledger' in parsed) {
-    const where = parsed.kind === 'lead' || parsed.kind === 'client' ? 'Affaires' : parsed.kind === 'member' ? 'the Registre' : 'Cairn OS'
+    const where = parsed.kind === 'lead' || parsed.kind === 'client' ? 'Affaires' : parsed.kind === 'member' || parsed.kind === 'org' ? 'the Registre' : 'Cairn OS'
     return `${where} (${parsed.uri})`
   }
   if (parsed.scheme === 'quarry') return `Quarry (${parsed.uri})`
@@ -152,6 +189,36 @@ export const anchorFields = {
   kind: z.enum(ANCHOR_KINDS).optional(),
   ref: memoryUri.optional(),
 }
+
+/**
+ * One anchor as Cairn OS's sync writes it (COS-2417): the address, the kind
+ * and the short ref, never a title or a state. `projects`, when given, is
+ * the whole set of Croft projects the record's tracker links name.
+ */
+export const anchorUpsertItem = z.object({
+  ref: memoryUri,
+  kind: z.enum(ANCHOR_KINDS).optional(),
+  alias: z.string().trim().regex(ANCHOR_ALIAS, 'A short ref is P-12, L-3, ORG: capitals, optionally a dash and a number.').optional(),
+  /** The same as alias, as Cairn OS names it. */
+  shortRef: z.string().trim().regex(ANCHOR_ALIAS, 'A short ref is P-12, L-3, ORG: capitals, optionally a dash and a number.').optional(),
+  projects: z.array(z.string().min(1).max(10)).max(60).optional(),
+}).strict()
+
+export const anchorUpsert = z.union([
+  anchorUpsertItem,
+  z.object({ anchors: z.array(anchorUpsertItem).min(1).max(200) }).strict(),
+])
+
+export const anchorMerge = z.object({
+  from: memoryUri,
+  to: memoryUri,
+}).strict()
+
+export const anchorErase = z.object({
+  ref: memoryUri,
+  /** Typed back, as forget-about takes it. */
+  confirm: z.string().max(420),
+}).strict()
 
 export const forgetAbout = z.object({
   uri: memoryUri,

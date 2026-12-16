@@ -1,6 +1,6 @@
 import type { OpenapiHelpers } from './openapi-lab'
 import { dreamApplySchema } from './memory-dream'
-import { forgetAbout, linkCreate, proposalDecision, LINK_RELS, MEMORY_KINDS, MEMORY_STATES } from '@/schemas/memory'
+import { anchorErase, anchorMerge, anchorUpsert, forgetAbout, linkCreate, proposalDecision, LINK_RELS, MEMORY_KINDS, MEMORY_STATES } from '@/schemas/memory'
 
 /**
  * The memory layer's half of the spec (0.27.0). Bodies come from the Zod
@@ -38,7 +38,7 @@ export const memoryPaths = ({ json, body, okResponse, errorResponse }: OpenapiHe
         'the CLI resolves it with the caller\'s own key, and a cos:// or quarry:// label only when `mayResolveRecords` ' +
         '(a Cairn OS key) is true.',
       parameters: [{ name: 'target', in: 'query', required: true, schema: { type: 'string' } }],
-      responses: { '200': okResponse('{ target, anchor, memories, tasks, subjects, mayResolveRecords }.'), '404': errorResponse },
+      responses: { '200': okResponse('{ target, anchor, memories, tasks, subjects, sessions, openIn, mayResolveRecords }.'), '404': errorResponse },
     },
   },
   '/memory/forget-about': {
@@ -134,6 +134,58 @@ export const memoryPaths = ({ json, body, okResponse, errorResponse }: OpenapiHe
       responses: { '200': okResponse('Removed.'), '404': errorResponse },
     },
   },
+  '/anchors': {
+    get: {
+      summary: 'Anchors under an address prefix (Cairn OS reconcile)',
+      description:
+        'Every anchor whose ref starts with `ref_prefix` (cos://<ledger>/ at least): address, kind, short ref (`alias`), ' +
+        'bound Croft projects, and counts of joined sessions, memories and tasks. Never a label.',
+      parameters: [{ name: 'ref_prefix', in: 'query', required: true, schema: { type: 'string' } }],
+      responses: { '200': okResponse('{ count, results: [{ key, ref, kind, alias, projects, sessions, memories, tasks }] }.'), '400': errorResponse },
+    },
+    put: {
+      summary: 'Upsert anchors of Cairn OS records',
+      description:
+        'One anchor, or `{ anchors: [...] }` (at most 200), by address: the organisation (cos://<ledger>/org/<ledger>), a member, a ' +
+        'client, a lead, a chantier (project) or a subject. Cairn OS keys only (403 otherwise). No title or state: `alias` (or ' +
+        '`shortRef`) is the short ref people type (P-12), unique per ledger (409 when another record has it). `projects`, when ' +
+        'given, is the whole set of bound Croft projects. Idempotent.',
+      requestBody: body(json(anchorUpsert)),
+      responses: { '200': okResponse('{ key, ref, kind, alias, created, projects? } or { count, results }.'), '403': errorResponse, '409': errorResponse },
+    },
+  },
+  '/anchors/merge': {
+    post: {
+      summary: "Merge one record's anchor into another's",
+      description:
+        "Links, scopes, project bindings and session and task joins move to `to`; `from`'s anchor goes and an `anchor_merged` " +
+        'event is recorded. A missing `from` is a no-op (merged: false); a missing `to` is 404. Cairn OS keys only.',
+      requestBody: body(json(anchorMerge)),
+      responses: { '200': okResponse('{ from, to, merged, moved }.'), '403': errorResponse, '404': errorResponse },
+    },
+  },
+  '/anchors/erase': {
+    post: {
+      summary: "Erase a record's anchor and everything about it",
+      description:
+        'forget-about for a record Cairn OS deleted with no survivor or erased: memories about it, its anchor, its joins, and stub ' +
+        'sessions joined to it alone. Cairn OS keys for their company records, the erasure key, or a signed-in administrator; ' +
+        '`confirm` repeats the address.',
+      requestBody: body(json(anchorErase)),
+      responses: { '200': okResponse('{ uri, erased, anchor, stubSessions, mentions }.'), '403': errorResponse, '400': errorResponse },
+    },
+  },
+  '/anchors/{address}/about': {
+    get: {
+      summary: "One record's side in Croft",
+      description:
+        'The same answer as /memory/about for a URL-encoded cos:// address, a short ref (P-12) or an anchor key: memories, tasks, ' +
+        'subjects, the anchor with a `label` (kind and short ref), `openIn` (the Cairn OS console link, null when none is configured) ' +
+        "and `sessions` { count, stubs, results } joined to it. A stub's `request` is null: its words are in Cairn OS.",
+      parameters: [{ name: 'address', in: 'path', required: true, schema: { type: 'string' } }],
+      responses: { '200': okResponse('{ target, anchor, memories, tasks, subjects, sessions, openIn, mayResolveRecords }.'), '404': errorResponse, '409': errorResponse },
+    },
+  },
   '/graph': {
     get: {
       summary: 'The neighbourhood of one thing',
@@ -145,7 +197,7 @@ export const memoryPaths = ({ json, body, okResponse, errorResponse }: OpenapiHe
         { name: 'depth', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 3, default: 1 } },
         { name: 'kinds', in: 'query', schema: { type: 'string' } },
       ],
-      responses: { '200': okResponse('{ around, centre, depth, truncated, nodes, edges }.'), '404': errorResponse },
+      responses: { '200': okResponse('{ around, centre, depth, truncated, nodes, edges, anchor }. For an anchor of a Cairn OS record, `anchor` is { label (kind and short ref), alias, sessions, stubs, readIn, openIn } and its joined sessions and tasks are nodes.'), '404': errorResponse },
     },
   },
 })

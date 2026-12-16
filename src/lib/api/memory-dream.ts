@@ -63,6 +63,7 @@ export const dreamPlan = async (day: string, now = Date.now()) => {
       `select s.id, s.external_id, p.key as project, s.request, s.completed, s.learned
          from sessions s left join projects p on p.id = s.project_id
         where coalesce(s.ended_at, s.updated_at) >= $1 and coalesce(s.ended_at, s.updated_at) < $2 and s.memory_source is null
+          and not s.scheduled and not s.stub
         order by coalesce(s.ended_at, s.updated_at) limit 200`, [start, end]),
     pool().query(
       `select p.key || '-' || t.number as ref, p.key as project, t.title, left(coalesce(t.resolution, ''), 400) as resolution, t.resolution_kind

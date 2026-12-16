@@ -5,8 +5,11 @@ import type { Actor } from './auth'
 import { recordActivity } from './activity'
 import { getKnowledge, mayRescope, peopleOf, updateKnowledge, type AboutTarget, type KnowledgeRow, type MemoryExtras } from './knowledge'
 import {
+  ANCHOR_ALIAS,
+  COMPANY_RECORD_KINDS,
   LINK_RELS,
   PERSONAL_ANCHOR_KINDS,
+  cosKindOf,
   RECORD_SCHEMES,
   isUriError,
   looksLikeUri,
@@ -78,6 +81,16 @@ export const resolveTarget = async (raw: string): Promise<ResolvedTarget> => {
       [task[1]!.toUpperCase(), Number(task[2])],
     )
     if (rows[0]) return { raw, target: { taskId: rows[0].id }, label: value.toUpperCase() }
+  }
+  // A short ref (P-12, L-3, ORG) names the record whose anchor carries it, when one ledger does (COS-2417).
+  if (ANCHOR_ALIAS.test(value.toUpperCase()) && !/^[a-z0-9-]+$/.test(value)) {
+    const { rows } = await pool().query<{ id: string; key: string; kind: string; ref: string | null }>(
+      'select id, key, kind, ref from entities where alias = $1 order by ref limit 2', [value.toUpperCase()])
+    if (rows.length > 1) {
+      throw new MemoryRefusal('conflict', `${value.toUpperCase()} names a record in more than one ledger: give its cos:// address.`)
+    }
+    const anchor = rows[0]
+    if (anchor) return { raw, target: { entityId: anchor.id }, anchor, uri: anchor.ref ?? undefined, label: anchor.ref ?? anchor.key }
   }
   const key = value.toLowerCase()
   const anchors = await pool().query<{ id: string; key: string; kind: string; ref: string | null }>(
@@ -199,6 +212,22 @@ export const prepareMemory = async (
       'validation_failed',
       'Cairn OS writes here only about its own records or a project (C7): --about cos://<ledger>/<kind>/<id> or --project <KEY>.',
     )
+  }
+
+  // « Say what it is about; the address picks the store. » A fact about a company record and nothing
+  // else is company memory: `cairn learn|remember --about cos://…` forwards it to Cairn OS, and a key
+  // that writes it here directly is refused. With a project or an anchor scope it is engineering.
+  if (!existing && memorySourceOf(actor) !== CAIRN_OS_SOURCE && (input.projects ?? []).length === 0 &&
+    (input.entities ?? []).length === 0 && (input.people ?? []).length === 0 && (input.agents ?? []).length === 0) {
+    const record = about.find((t) => COMPANY_RECORD_KINDS.has(cosKindOf(t.uri) ?? ''))
+    if (record) {
+      throw new MemoryRefusal(
+        'conflict',
+        `company_fact: ${record.uri} is a company record, and what is known about it lives in Cairn OS memory. ` +
+          `Run: cairn-os learn "<claim>" --about ${record.uri} (cairn learn|remember --about does it for you). ` +
+          'A fact about its code stays here with --project <KEY>.',
+      )
+    }
   }
 
   let aboutForCheck = about
@@ -444,6 +473,8 @@ export type ForgetAboutResult = {
   uri: string
   erased: string[]
   anchor: string | null
+  /** Company sessions kept as stubs and joined to this record alone, deleted with it. */
+  stubSessions: number
   /** What still names the record in its words, anywhere: a person reads and purges them. */
   mentions: { kind: 'knowledge' | 'task' | 'comment' | 'session'; ref: string; title: string }[]
 }
@@ -453,8 +484,13 @@ export type ForgetAboutResult = {
  * `about` its URI or its anchor, those scoped to its anchor, and the anchor.
  * Mentions in free text are listed, never guessed at.
  */
-export const forgetAbout = async (actor: Actor, uri: string): Promise<ForgetAboutResult> => {
-  if (!mayForgetAbout(actor)) {
+export const forgetAbout = async (
+  actor: Actor,
+  uri: string,
+  /** The caller already holds another right to erase this record: Cairn OS's sync key on its own anchor (COS-2417). */
+  options: { allowed?: boolean } = {},
+): Promise<ForgetAboutResult> => {
+  if (!options.allowed && !mayForgetAbout(actor)) {
     throw new MemoryRefusal(
       'forbidden',
       'Erasing by record runs under the dedicated erasure key (an administrator issues it), never an ordinary agent key.',
@@ -475,12 +511,22 @@ export const forgetAbout = async (actor: Actor, uri: string): Promise<ForgetAbou
     )
     for (const row of rows) await client.query('select knowledge_erase($1)', [row.id])
     await client.query('delete from knowledge_links where target_uri = $1', [parsed.uri])
+    // A company session kept as a stub was about this record alone: nothing worded is left to purge, so it goes.
+    // Its joins (session_anchors, task_anchors) go with the anchor, by cascade.
+    const stubs = anchor
+      ? (await client.query(
+          `delete from sessions s
+            where s.stub and exists (select 1 from session_anchors sa where sa.session_id = s.id and sa.entity_id = $1)
+              and not exists (select 1 from session_anchors sa where sa.session_id = s.id and sa.entity_id <> $1)`,
+          [anchor.id])).rowCount ?? 0
+      : 0
     if (anchor) await client.query('delete from entities where id = $1', [anchor.id])
     // The events that carried the record's address: the anchor's creation and links to it.
     const addresses = [parsed.uri, ...(anchor ? [anchor.key] : [])]
     await client.query(
       `delete from task_activity_events
         where (event = 'anchor_created' and (data->>'ref' = any($1::text[]) or data->>'key' = any($1::text[])))
+           or (event = 'anchor_merged' and (data->>'from' = any($1::text[]) or data->>'to' = any($1::text[])))
            or (event = 'knowledge_linked' and data->>'to' = any($1::text[]))`, [addresses])
 
     const needles = [parsed.uri, ...(anchor && anchor.title !== anchor.key ? [anchor.title] : [])]
@@ -505,7 +551,7 @@ export const forgetAbout = async (actor: Actor, uri: string): Promise<ForgetAbou
       ...comments.rows.map((r) => ({ kind: 'comment' as const, ...r })),
       ...sessions.rows.map((r) => ({ kind: 'session' as const, ...r })),
     ]
-    return { erased: rows.map((r) => r.slug).sort(), anchor: anchor?.key ?? null, mentions }
+    return { erased: rows.map((r) => r.slug).sort(), anchor: anchor?.key ?? null, stubSessions: stubs, mentions }
   })
 
   await recordActivity([{
@@ -513,7 +559,7 @@ export const forgetAbout = async (actor: Actor, uri: string): Promise<ForgetAbou
     actor_id: actor.actorId,
     event: 'memory_forgotten_about',
     // No address and no words: a keyed mark, and counts.
-    data: { mark: erasedMark(parsed.uri, await erasureSalt()), erased: result.erased.length, anchor: Boolean(result.anchor) },
+    data: { mark: erasedMark(parsed.uri, await erasureSalt()), erased: result.erased.length, anchor: Boolean(result.anchor), stubs: result.stubSessions },
   }], actor.userId, actor.host)
 
   return { uri: parsed.uri, ...result }
@@ -523,7 +569,7 @@ export const forgetAbout = async (actor: Actor, uri: string): Promise<ForgetAbou
 
 export type AboutResult = {
   target: string
-  anchor: { key: string; kind: string; title: string; ref: string | null; projects: string[] } | null
+  anchor: { key: string; kind: string; title: string; ref: string | null; alias: string | null; projects: string[] } | null
   memories: { slug: string; title: string; kind: string; state: string; source: string | null; via: 'about' | 'anchor' }[]
   tasks: { ref: string; title: string; status: string; via: 'external_ref' | 'link' }[]
   subjects: { ref: string; title: string }[]
@@ -537,7 +583,7 @@ export const aboutTarget = async (raw: string): Promise<AboutResult> => {
   const [anchorRow, memories, tasks, subjects] = await Promise.all([
     anchorId
       ? pool().query(
-          `select e.key, e.kind, e.title, e.ref,
+          `select e.key, e.kind, e.title, e.ref, e.alias,
                   coalesce(array(select p.key from project_entities pe join projects p on p.id = pe.project_id
                                   where pe.entity_id = e.id order by p.key), '{}') as projects
              from entities e where e.id = $1`, [anchorId])
@@ -583,10 +629,10 @@ export const aboutTarget = async (raw: string): Promise<AboutResult> => {
       [uri, anchorId],
     ),
   ])
-  const a = anchorRow.rows[0] as { key: string; kind: string; title: string; ref: string | null; projects: string[] } | undefined
+  const a = anchorRow.rows[0] as { key: string; kind: string; title: string; ref: string | null; alias: string | null; projects: string[] } | undefined
   return {
     target: target.label,
-    anchor: a ? { key: a.key, kind: a.kind, title: a.title, ref: a.ref, projects: a.projects } : null,
+    anchor: a ? { key: a.key, kind: a.kind, title: a.title, ref: a.ref, alias: a.alias ?? null, projects: a.projects } : null,
     memories: memories.rows as AboutResult['memories'],
     tasks: tasks.rows as AboutResult['tasks'],
     subjects: subjects.rows as AboutResult['subjects'],
@@ -622,6 +668,9 @@ export const anchorProblem = (input: { kind: string; key: string; title: string;
   if (input.ref && RECORD_SCHEMES.has(input.ref.slice(0, input.ref.indexOf('://')))) {
     const found = recordDataIn(`${input.title}\n${input.description}`)
     if (found) return recordDataRefusal(found, ownerOf(input.ref))
+  }
+  if (COMPANY_RECORD_KINDS.has(cosKindOf(input.ref) ?? '') && (input.titleGiven || input.description)) {
+    return "A Cairn OS record's anchor holds its address, kind and short ref, never a title or details: they are read live in Cairn OS."
   }
   return null
 }

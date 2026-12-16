@@ -1174,6 +1174,16 @@ export const openapiSpec = () => ({
           },
           { name: 'limit', in: 'query', schema: { type: 'integer', default: 50, maximum: 200 } },
           {
+            name: 'company',
+            in: 'query',
+            description:
+              'Instead of the index: live entries that touch a company record (about a cos:// record, scoped to its anchor, ' +
+              'or filed under a project bound to a client or lead), with how and which records, for Cairn OS\'s memory ' +
+              'backfill. Cairn OS keys only (403 otherwise). Entries Cairn OS wrote are left out.',
+            schema: { type: 'string', enum: ['1'] },
+          },
+          { name: 'since', in: 'query', schema: { type: 'string', format: 'date-time' }, description: 'With company: updated since.' },
+          {
             name: 'unused',
             in: 'query',
             description:
@@ -1366,9 +1376,13 @@ export const openapiSpec = () => ({
         parameters: [
           { name: 'project', in: 'query', schema: { type: 'string' } },
           { name: 'cwd', in: 'query', schema: { type: 'string' } },
+          { name: 'platform', in: 'query', schema: { type: 'string', enum: ['claude', 'codex', 'openclaw', 'other'] } },
+          { name: 'real', in: 'query', schema: { type: 'string', enum: ['1'] }, description: 'Real work only (not scheduled, not a stub, not written by Cairn OS): Cairn OS keys only, for its memory backfill.' },
+          { name: 'since', in: 'query', schema: { type: 'string', format: 'date-time' } },
+          { name: 'before', in: 'query', schema: { type: 'string' }, description: 'The `next` cursor of the previous page.' },
           { name: 'limit', in: 'query', schema: { type: 'integer', default: 20, maximum: 100 } },
         ],
-        responses: { '200': okResponse('Sessions.') },
+        responses: { '200': okResponse('Sessions, with `next` when the page is full.'), '403': errorResponse },
       },
       post: {
         summary: 'Checkpoint an ongoing session or record a finished session',
@@ -1386,7 +1400,9 @@ export const openapiSpec = () => ({
           'count as activity for `/reconcile`. Secret-shaped strings in `request`, ' +
           '`learned`, `completed` and `nextSteps` are replaced with `[redacted <rule>]` ' +
           'rather than refused, and `redactions` lists each by field, rule and line, never ' +
-          'the value.',
+          'the value. `about` (CAIRN_ABOUT) and `cosRefs` (records a cairn-os command acted on) join the session to existing ' +
+          'anchors; one joined to a client, a lead, a member or a subject (also through a task) is kept as a stub, with no prose. ' +
+          'A scheduled run with `scheduleKey` shares one row per schedule per day.',
         requestBody: body(json(sessionUpsert)),
         responses: { '200': okResponse('Recorded.'), '409': errorResponse },
       },

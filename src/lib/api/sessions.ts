@@ -8,7 +8,8 @@ import { recordFiles } from './files'
 import { normalizeDatabaseValue, pool } from '@/lib/db/client'
 import { AUTO_CHECKPOINT_MARKER, UNTOUCHED_CHECKPOINT_PREFIX, isAutoCheckpoint } from '@/lib/checkpoint-origin'
 import { redactSecrets, type SecretHit } from '@/lib/secrets'
-import { memorySourceOf } from './memory-access'
+import { CAIRN_OS_SOURCE, memorySourceOf } from './memory-access'
+import { isCompanySession, resolveSessionJoins, scheduleRowId, writeSessionJoins } from './anchors'
 
 /**
  * Sessions: the episodic record, checkpointed during and written at the end of one.
@@ -26,7 +27,8 @@ import { memorySourceOf } from './memory-access'
 
 const COLUMNS =
   'id, external_id, platform_source, agent_id, cwd, project_id, started_at, ended_at, ' +
-  'request, learned, completed, next_steps, files, task_refs, tool_calls, scheduled, created_at, updated_at'
+  'request, learned, completed, next_steps, files, task_refs, tool_calls, scheduled, stub, schedule_key, schedule_runs, ' +
+  'memory_source, created_at, updated_at'
 
 export type SessionRow = {
   id: string
@@ -47,6 +49,11 @@ export type SessionRow = {
   task_refs: string[]
   tool_calls: number | null
   scheduled: boolean
+  /** A company session: no words here, they are in Cairn OS (COS-2417). */
+  stub?: boolean
+  schedule_key?: string | null
+  schedule_runs?: string[]
+  memory_source?: string | null
   created_at: string
   updated_at: string
 }
@@ -321,16 +328,29 @@ export const redactSessionProse = (input: SessionUpsert) => {
   return { input: { ...input, ...prose }, redactions }
 }
 
+/** Prose dropped from a stub: a company session's words stay in Cairn OS. */
+export const stubbed = <T extends Pick<SessionUpsert, 'request' | 'learned' | 'completed' | 'nextSteps'>>(input: T): T =>
+  ({ ...input, request: undefined, learned: undefined, completed: undefined, nextSteps: undefined })
+
 export const upsertSession = async (actor: Actor, raw: SessionUpsert) => {
-  const { input, redactions } = redactSessionProse(raw)
+  const redacted = redactSessionProse(raw)
+  const { redactions } = redacted
+  let input = redacted.input
   const projectId = await projectIdForSession(actor.userId, input)
   const taskRefs = await keepRealRefs(actor.userId, input.taskRefs)
+  // What it is about, from what started it, the cairn-os commands it ran and the tasks it worked:
+  // never from its summary (COS-2417).
+  const { joins, unresolved } = await resolveSessionJoins({ about: input.about ?? [], cosRefs: input.cosRefs ?? [], taskRefs })
+  const stub = Boolean(input.stub) || isCompanySession(joins)
+  if (stub) input = stubbed(input)
+  // The runs of one schedule on one day are one row: a sweep every half hour is one line a day, not 48.
+  const collapse = Boolean(input.scheduled && input.scheduleKey)
 
   const row = {
     owner_user_id: actor.userId,
-    // A Cairn OS key's session is outside text to the dream (B3).
-    memory_source: memorySourceOf(actor),
-    external_id: input.externalId,
+    // A Cairn OS key's session is outside text to the dream (B3), and so is a company session.
+    memory_source: stub ? CAIRN_OS_SOURCE : memorySourceOf(actor),
+    external_id: collapse ? scheduleRowId(input.scheduleKey!, input.startedAt ?? input.endedAt) : input.externalId,
     platform_source: input.platformSource,
     // Hooks may report the runtime name, but the authenticated key owns the
     // identity. Qualify caller-supplied names just like every other durable
@@ -350,17 +370,26 @@ export const upsertSession = async (actor: Actor, raw: SessionUpsert) => {
     task_refs: taskRefs,
     tool_calls: input.toolCalls ?? null,
     scheduled: input.scheduled ?? false,
+    stub,
+    schedule_key: input.scheduleKey ?? null,
+    schedule_runs: collapse ? [input.externalId] : [],
   }
 
-  const { data, error } = await admin()
-    .from('sessions')
-    .upsert(row, { onConflict: 'platform_source,external_id' })
-    .select(COLUMNS)
-    .single<SessionRow>()
-
-  // Preserve the database guard's SQLSTATE so the route can return 409 rather
-  // than classifying a late checkpoint as malformed input.
-  if (error) throw Object.assign(new Error(error.message), { code: error.code })
+  let data: SessionRow
+  if (collapse) {
+    data = await upsertScheduleRow(row)
+  } else {
+    const written = await admin()
+      .from('sessions')
+      .upsert(row, { onConflict: 'platform_source,external_id' })
+      .select(COLUMNS)
+      .single<SessionRow>()
+    // Preserve the database guard's SQLSTATE so the route can return 409 rather
+    // than classifying a late checkpoint as malformed input.
+    if (written.error) throw Object.assign(new Error(written.error.message), { code: written.error.code })
+    data = written.data
+  }
+  await writeSessionJoins(data.id, joins)
 
   await recordFiles(actor.userId, {
     paths: input.files,
@@ -370,7 +399,43 @@ export const upsertSession = async (actor: Actor, raw: SessionUpsert) => {
 
   const checkpointed = !input.ongoing && input.checkpointHeld ? await checkpointHeldTasks(actor, data) : []
 
-  return { session: data, checkpointed, redactions }
+  return { session: data, checkpointed, redactions, stub, joined: joins.length, ...(unresolved.length > 0 ? { unresolved } : {}) }
+}
+
+/**
+ * One row per schedule per day: a run already counted changes nothing, a new
+ * one adds its id, its task refs and files, and its tool calls. The latest
+ * summary stands. The end only moves forward, so no run reopens the row.
+ */
+const upsertScheduleRow = async (row: Record<string, unknown>): Promise<SessionRow> => {
+  const columns = Object.keys(row)
+  const values = columns.map((c) => (c === 'files' ? JSON.stringify(row[c]) : row[c]))
+  try {
+    const { rows } = await pool().query<SessionRow>(
+      `insert into sessions (${columns.join(', ')}) values (${columns.map((_, i) => `$${i + 1}`).join(', ')})
+       on conflict (platform_source, external_id) do update set
+         agent_id = coalesce(excluded.agent_id, sessions.agent_id),
+         started_at = least(sessions.started_at, excluded.started_at),
+         ended_at = greatest(sessions.ended_at, excluded.ended_at),
+         request = coalesce(excluded.request, sessions.request),
+         learned = coalesce(excluded.learned, sessions.learned),
+         completed = coalesce(excluded.completed, sessions.completed),
+         next_steps = coalesce(excluded.next_steps, sessions.next_steps),
+         files = (select coalesce(jsonb_agg(distinct f), '[]'::jsonb) from jsonb_array_elements(sessions.files || excluded.files) f),
+         task_refs = array(select distinct r from unnest(sessions.task_refs || excluded.task_refs) r order by r),
+         tool_calls = case when excluded.schedule_runs <@ sessions.schedule_runs then sessions.tool_calls
+                           else coalesce(sessions.tool_calls, 0) + coalesce(excluded.tool_calls, 0) end,
+         schedule_runs = array(select distinct r from unnest(sessions.schedule_runs || excluded.schedule_runs) r order by r),
+         scheduled = true,
+         stub = sessions.stub or excluded.stub,
+         memory_source = coalesce(sessions.memory_source, excluded.memory_source)
+       returning ${COLUMNS}`,
+      values,
+    )
+    return normalizeDatabaseValue(rows[0]) as SessionRow
+  } catch (error) {
+    throw Object.assign(new Error(error instanceof Error ? error.message : 'Could not record.'), { code: (error as { code?: string }).code })
+  }
 }
 
 /** A total-order cursor; NULL (ongoing) rows precede ended rows. */
@@ -405,6 +470,12 @@ export const listSessions = async (
     project?: string
     cwd?: string
     agent?: string
+    /** One runtime: claude, codex, openclaw, other. */
+    platform?: string
+    /** Real work only: no scheduled run, no company stub, nothing Cairn OS wrote (COS-2417). */
+    real?: boolean
+    /** Ended (or last touched) at or after this instant. */
+    since?: string
     limit: number
     /** Keyset cursor for the timeline: rows strictly older than this. */
     before?: string
@@ -418,6 +489,9 @@ export const listSessions = async (
   }
   if (filters.cwd) clauses.push(`cwd = ${bind(filters.cwd)}`)
   if (filters.agent) clauses.push(`agent_id = ${bind(filters.agent)}`)
+  if (filters.platform) clauses.push(`platform_source = ${bind(filters.platform)}`)
+  if (filters.real) clauses.push('not scheduled and not stub and memory_source is null')
+  if (filters.since) clauses.push(`coalesce(ended_at, updated_at) >= ${bind(filters.since)}`)
   if (filters.project) {
     const projectId = await projectIdForKey(_userId, filters.project)
     if (!projectId) return []
