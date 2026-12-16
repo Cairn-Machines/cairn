@@ -335,14 +335,19 @@ const parseTranscript = async (path) => {
       }
       // Edits arrive as a batch on MultiEdit; the path is still file_path.
       // A command the agent actually ran is evidence of work, unlike prose.
-      if (typeof input.command === 'string') {
-        for (const m of input.command.matchAll(TASK_REF)) out.refs.add(m[0])
-        for (const m of input.command.matchAll(SHELL_PATH)) out.files.add(m[1])
+      // In Claude Code's REPL mode the commands are inside a script
+      // (`{name: 'REPL', input: {code}}`), and so are the paths it edits:
+      // without reading it, a code-mode session linked to no task (CAIRN-463).
+      const ran = [input.command, block.name === 'REPL' ? input.code : undefined]
+      for (const command of ran) {
+        if (typeof command !== 'string') continue
+        for (const m of command.matchAll(TASK_REF)) out.refs.add(m[0])
+        for (const m of command.matchAll(SHELL_PATH)) out.files.add(m[1])
 
         // Strongest evidence there is: a cairn command naming a ref is this
         // session acting on that task, not mentioning it. When any exist, they
         // are the answer -- a long session quotes far more refs than it works.
-        for (const line of input.command.split('\n')) {
+        for (const line of command.split('\n')) {
           if (!/\bcairn\s+\w/.test(line)) continue
           for (const m of line.matchAll(TASK_REF)) out.actedOn.add(m[0])
         }

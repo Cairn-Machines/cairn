@@ -109,6 +109,22 @@ describe('the session-end hook', () => {
     expect(argValue(args, '--tasks')?.split(',').sort()).toEqual(['ENV-4', 'MAIN-2', 'OLD-3', 'WORK-1'])
   })
 
+  it('reads the cairn commands and paths inside a REPL-mode script (CAIRN-463)', async () => {
+    const code = [
+      "const out = await $`cairn note ACME-12 'the relay retries now'`.text()",
+      "await edit('src/relay/retry.ts', 'a', 'b')",
+      '// ACME-99 is only quoted here, not acted on',
+    ].join('\n')
+    const path = transcript('repl', [
+      user('Please make the relay retry'),
+      assistant([{ type: 'tool_use', name: 'REPL', input: { code, description: 'Note progress' } }]),
+    ])
+    await run({ transcript_path: path, session_id: 'sess-repl', cwd: '/work/demo' }, { CAIRN_STATE_DIR: join(dir, 'empty') })
+    const [args] = lines('cli.jsonl')
+    expect(argValue(args, '--tasks')).toBe('ACME-12')
+    expect(argValue(args, '--files')?.split(',')).toContain('src/relay/retry.ts')
+  })
+
   it('never records a summariser run', async () => {
     const path = transcript('child', [
       user(`${SUMMARISER_PROMPT}\n\nReturn ONLY a JSON object…\n\n---\n\n# What was asked\nwork on CAIRN-12`),

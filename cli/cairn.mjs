@@ -832,8 +832,16 @@ const FILE_ENV = fileEnv(INSTANCE.dir && join(INSTANCE.dir, 'env'))
  * session at all is a perfectly normal answer -- the server treats an absent
  * session exactly as it behaved before any of this existed.
  */
+/**
+ * The phrasings the server reads as "this task is a piece of that one"
+ * (migration 102, rule parent-phrase), loosely: enough to know the server
+ * will place the task, so the CLI does not also suggest a parent.
+ */
+const PARENT_PHRASE =
+  /\b(?:child\s+of|part\s+(?:[0-9a-z]{1,3}\s+)?of|piece\s+(?:[0-9a-z]{1,3}\s+)?of|follow[- ]?ups?\s+(?:to|of|from|on|after)|under)\b[^\n]{0,70}?\b[A-Z][A-Z0-9]{1,9}-[0-9]/i
+
 const SESSION = (() => {
-  const raw = (process.env.CAIRN_SESSION_ID || process.env.CLAUDE_CODE_SESSION_ID || '').trim()
+  const raw = (process.env.CAIRN_SESSION_ID || process.env.CLAUDE_CODE_SESSION_ID || process.env.CODEX_THREAD_ID || '').trim()
   return raw && raw.length <= 100 && /^[A-Za-z0-9._:-]+$/.test(raw) ? raw : null
 })()
 
@@ -3479,6 +3487,9 @@ const HELP = `cairn — agent-first task tracker and shared memory
 
   sub-tasks
     cairn add "<title>" --project K --parent CAI-42   file it under an existing task
+                                            without --parent: the task you hold here when the
+                                            title or body names it; "part of / follow-up to X"
+                                            in the text makes X the parent
     cairn children <ref>                    the direct split
     cairn update <ref> --parent CAI-42 | --no-parent
 
@@ -3534,6 +3545,8 @@ const HELP = `cairn — agent-first task tracker and shared memory
                                    a Related: [[a]], [[b]] line, checked like any [[ref]]
                                    --allow-dangling  keep a [[ref]] the store cannot resolve
                                    --files a,b  files it is about, beyond those its body names
+                                   --task <ref>  the task it was learned on; default: the
+                                   one task you hold in its project, if there is one
                                    --project K  true of that project
                                    --entity E   true of that grouping (cairn entities)
                                    --global     true everywhere — say so on purpose
@@ -5500,9 +5513,12 @@ const commands = {
     // Tasks only. "Has this already been filed" is a question about tasks, and
     // answering it with a session from three weeks ago is noise in front of the
     // one thing the agent is about to decide.
+    // What an agent holds here also decides the parent of a follow-up it
+    // files without --parent (CAIRN-463), so it is read for that too. A
+    // person at a terminal files exactly as before.
     const [dupes, mine] = await Promise.all([
       request('GET', `/api/v1/search?${new URLSearchParams({ q: probe, kinds: 'task' })}`),
-      autoStart
+      autoStart || (AGENT && !flags.parent)
         ? request('GET', `/api/v1/projects/${project}/tasks?mine=true&limit=5`, undefined, { soft: true })
         : null,
     ])
@@ -5538,6 +5554,21 @@ const commands = {
     if (labels?.length) body.labels = labels
     if (due) body.dueDate = due
     if (flags.parent) body.parentRef = flags.parent
+    // A task filed while holding another, that names it, is a piece of it
+    // (CAIRN-463): the audit found hundreds of "follow-up to X" tasks filed
+    // with no parent. Naming another task as "part of / follow-up to X" is
+    // read by the server; anything else gets a one-line hint, not a guess.
+    const heldRef = holding ? `${holding.project?.key ?? project}-${holding.number}` : null
+    let parentHint = null
+    if (!flags.parent && heldRef) {
+      const text = `${title}\n${described ?? ''}`
+      if (new RegExp(`(^|[^A-Za-z0-9-])${heldRef}(?![0-9])`).test(text)) {
+        body.parentRef = heldRef
+        process.stderr.write(`parent ${heldRef}: it names the task you hold (--parent to choose another)\n`)
+      } else if (!PARENT_PHRASE.test(text)) {
+        parentHint = heldRef
+      }
+    }
     // Omitted, the server assigns it to the human behind this key.
     if (flags.assignee) body.assignee = flags.assignee
     if (externalRef) body.externalRef = externalRef
@@ -5545,6 +5576,9 @@ const commands = {
     // A todo of that subject, filed in this project.
     if (subject) body.subject = subject
     const created = withUrl(named(await request('POST', `/api/v1/projects/${project}/tasks`, body)))
+    if (parentHint && !created.duplicate) {
+      process.stderr.write(`a piece of ${parentHint}? \`cairn update ${created.ref} --parent ${parentHint}\`\n`)
+    }
 
     // The ref was already filed: this is that task, untouched. Nothing is
     // claimed on it either, so a retry cannot take work from whoever holds it.
@@ -6785,6 +6819,19 @@ const commands = {
     if (entities.length) payload.entities = entities
     if (flags.slug) payload.slug = flags.slug
     if (flags.task) payload.sourceTaskRef = flags.task
+    // Learned while holding a task here, it was learned on that task
+    // (CAIRN-463). The server infers the same from a known session, but a
+    // runtime it cannot identify left most entries tied to nothing. Only one
+    // held task counts: two would be a guess.
+    let heldTask = null
+    if (!flags.task && projects.length > 0) {
+      const mine = await request('GET', `/api/v1/projects/${projects[0]}/tasks?mine=true&limit=5`, undefined, { soft: true })
+      const held = (mine?.tasks ?? []).filter((t) => t.claimed_by && ['todo', 'doing', 'in-review'].includes(t.status))
+      if (held.length === 1) {
+        heldTask = `${held[0].project?.key ?? projects[0]}-${held[0].number}`
+        payload.sourceTaskRef = heldTask
+      }
+    }
     // Files it is about beyond the paths its body names (CAIRN-269).
     if (flags.files) payload.files = splitList(flags.files)
     if (flags.verified) payload.verified = true
@@ -6830,7 +6877,7 @@ const commands = {
       )
     }
     if (FORMAT === 'tsv' && result?.source_task_id && !flags.task) {
-      process.stderr.write('linked to the task this session holds — --task <ref> to name another\n')
+      process.stderr.write(`linked to ${heldTask ?? 'the task this session holds'} — --task <ref> to name another\n`)
     }
 
     // Say what was inferred. Silent correctness is still a surprise the next

@@ -89,7 +89,8 @@ surfaced on an unrelated project, it is knowledge; bound to one task and moment,
   is shown first ("true for this business, except here").
 - **A body is required** on `learn`, and a `relearn` body cannot be blank.
 - **Provenance is automatic:** the session is recorded, and the task when this session
-  holds exactly one (`--task <ref>` to name another).
+  holds exactly one (`--task <ref>` to name another). Without `--task`, the CLI names the one
+  task you hold in the fact's project, so a runtime the server cannot identify still links it.
 - **Secrets are refused** on every write that is read back — knowledge, notes, comments,
   bodies, resolutions, checkpoints (`sk-…`, `ghp_…`, `AKIA…`, private keys, JWTs,
   `password: <value>`). Write where it lives instead: `$ENV_VAR`, a vault path.
@@ -191,6 +192,9 @@ cairn deps ACME-42                   # what blocks this, and what it blocks
 cairn blockedby ACME-42 ACME-40      # ACME-40 must finish first (unblockedby removes)
 cairn block ACME-42 --reason "…"     # stuck on something outside Cairn
 cairn add "write the migration" --project ACME --parent ACME-42
+# without --parent: the task you hold here when the title or body names it, else a hint;
+# "part of / child of / follow-up to ACME-42" or "under ACME-42" in the text sets it server-side,
+# "blocked by / depends on ACME-40" records the dependency (cairn blockedby is still the way)
 cairn children ACME-42               # the split, and how much is closed
 cairn done ACME-42 --duplicate-of ACME-31 --resolution "same cause; fixed there"
 ```
