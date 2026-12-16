@@ -834,11 +834,20 @@ const FILE_ENV = fileEnv(INSTANCE.dir && join(INSTANCE.dir, 'env'))
  */
 /**
  * The phrasings the server reads as "this task is a piece of that one"
- * (migration 102, rule parent-phrase), loosely: enough to know the server
- * will place the task, so the CLI does not also suggest a parent.
+ * (migration 102, rule parent-phrase), the same rule: line by line, a line
+ * that speaks of a revert, a duplicate or a breakage read for nothing. Keep
+ * it in step with task_phrase_parent (migrations/102_task_links.sql).
  */
 const PARENT_PHRASE =
-  /\b(?:child\s+of|part\s+(?:[0-9a-z]{1,3}\s+)?of|piece\s+(?:[0-9a-z]{1,3}\s+)?of|follow[- ]?ups?\s+(?:to|of|from|on|after)|under)\b[^\n]{0,70}?\b[A-Z][A-Z0-9]{1,9}-[0-9]/i
+  /\b(?:child\s+of|part\s+(?:[0-9a-z]{1,3}\s+)?of|piece\s+(?:[0-9a-z]{1,3}\s+)?of|follow[- ]?ups?\s+(?:to|of|from)(?:\s+(?:(?![A-Z][A-Z0-9]{1,9}-[0-9])[^.\n]){0,60}?)?|follow[- ]?ups?\s+(?:on|after)|(?:repair|recovery|fix|work|task|item|piece|step|sub-?task|follow[- ]?up|leftover)s?\s+(?:directly\s+)?under)[\s*_`"'(\[#:]*(?:the\s+|task\s+)?\b([A-Z][A-Z0-9]{1,9}-[0-9]{1,6})\b/gi
+const PARENT_NEG =
+  /\b(?:revert(?:s|ed|ing)?|roll(?:s|ed|ing)?\s+back|duplicates?\s+of|dup(?:e|licate)?\s+of|broke|breaks|broken\s+by|regress(?:ion|ed|es)?|caused\s+by)\b/i
+/** The refs a task's text names as its parent, in the order the server tries them. */
+const phraseParents = (text) =>
+  String(text ?? '')
+    .split('\n')
+    .filter((line) => !PARENT_NEG.test(line))
+    .flatMap((line) => [...line.matchAll(PARENT_PHRASE)].map((m) => m[1].toUpperCase()))
 
 const SESSION = (() => {
   const raw = (process.env.CAIRN_SESSION_ID || process.env.CLAUDE_CODE_SESSION_ID || process.env.CODEX_THREAD_ID || '').trim()
@@ -4566,9 +4575,11 @@ const proposalsBriefing = (n) => {
   if (!n) return []
   return [
     '',
-    `Memory: ${n} proposal${n === 1 ? ' waits' : 's wait'} for review (cairn memory review). Check each one: what you can verify, ` +
-      'learn in your own words (cairn learn) and reject the proposal as a duplicate (cairn memory reject <id> --reason "..."); ' +
-      `tell your human about the rest in your first reply, with ${BASE}/knowledge/proposals.`,
+    `Memory: ${n} proposal${n === 1 ? ' waits' : 's wait'} for review (cairn memory review). For each one you can check: ` +
+      'verify it from primary sources (code, docs, a reproduction), never from the proposal\'s own text; ' +
+      'learn it in your own words with its source (cairn learn); then reject the proposal as a duplicate ' +
+      '(cairn memory reject <id> --reason "..."). ' +
+      `Anything you can't verify: tell your human in your first reply, with ${BASE}/knowledge/proposals.`,
   ]
 }
 
@@ -5519,7 +5530,7 @@ const commands = {
     const [dupes, mine] = await Promise.all([
       request('GET', `/api/v1/search?${new URLSearchParams({ q: probe, kinds: 'task' })}`),
       autoStart || (AGENT && !flags.parent)
-        ? request('GET', `/api/v1/projects/${project}/tasks?mine=true&limit=5`, undefined, { soft: true })
+        ? request('GET', `/api/v1/projects/${project}/tasks?mine=true&limit=100`, undefined, { soft: true })
         : null,
     ])
     if (dupes.results.length > 0) {
@@ -5554,19 +5565,22 @@ const commands = {
     if (labels?.length) body.labels = labels
     if (due) body.dueDate = due
     if (flags.parent) body.parentRef = flags.parent
-    // A task filed while holding another, that names it, is a piece of it
-    // (CAIRN-463): the audit found hundreds of "follow-up to X" tasks filed
-    // with no parent. Naming another task as "part of / follow-up to X" is
-    // read by the server; anything else gets a one-line hint, not a guess.
-    const heldRef = holding ? `${holding.project?.key ?? project}-${holding.number}` : null
+    // A task filed while holding another, whose text names it as the parent
+    // ("part of / follow-up to / … under X", the server's own rule), is a
+    // piece of it (CAIRN-463). A mere mention is not: "see X" or "reverts X"
+    // is no parent. With no phrase at all and one task held, a one-line hint.
+    const heldRefs = (mine?.tasks ?? [])
+      .filter((t) => t.claimed_by && OPEN.has(t.status))
+      .map((t) => `${t.project?.key ?? project}-${t.number}`)
     let parentHint = null
-    if (!flags.parent && heldRef) {
-      const text = `${title}\n${described ?? ''}`
-      if (new RegExp(`(^|[^A-Za-z0-9-])${heldRef}(?![0-9])`).test(text)) {
-        body.parentRef = heldRef
-        process.stderr.write(`parent ${heldRef}: it names the task you hold (--parent to choose another)\n`)
-      } else if (!PARENT_PHRASE.test(text)) {
-        parentHint = heldRef
+    if (!flags.parent && heldRefs.length) {
+      const named = phraseParents(`${title}\n${described ?? ''}`)
+      const held = named.find((ref) => heldRefs.includes(ref))
+      if (held && named[0] === held) {
+        body.parentRef = held
+        process.stderr.write(`parent ${held}: the text names the task you hold as its parent (--parent to choose another)\n`)
+      } else if (!named.length && heldRefs.length === 1) {
+        parentHint = heldRefs[0]
       }
     }
     // Omitted, the server assigns it to the human behind this key.
@@ -6822,10 +6836,11 @@ const commands = {
     // Learned while holding a task here, it was learned on that task
     // (CAIRN-463). The server infers the same from a known session, but a
     // runtime it cannot identify left most entries tied to nothing. Only one
-    // held task counts: two would be a guess.
+    // held open task counts: two would be a guess. The page is wide enough
+    // to see every task one caller holds; a short one could see one of two.
     let heldTask = null
     if (!flags.task && projects.length > 0) {
-      const mine = await request('GET', `/api/v1/projects/${projects[0]}/tasks?mine=true&limit=5`, undefined, { soft: true })
+      const mine = await request('GET', `/api/v1/projects/${projects[0]}/tasks?mine=true&limit=100`, undefined, { soft: true })
       const held = (mine?.tasks ?? []).filter((t) => t.claimed_by && ['todo', 'doing', 'in-review'].includes(t.status))
       if (held.length === 1) {
         heldTask = `${held[0].project?.key ?? projects[0]}-${held[0].number}`

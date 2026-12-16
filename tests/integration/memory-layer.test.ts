@@ -441,7 +441,7 @@ describe('the guards (0.27.0 security review)', () => {
     const [one, two] = [await make('race-a'), await make('race-b')]
     const { rows } = await pool().query<{ n: number }>(
       `select count(*)::int as n from memory_proposals
-        where decided_by_type = 'agent' and decision in ('accepted', 'rejected') and decided_at > now() - interval '1 day'`)
+        where decided_by_type = 'agent' and decision = 'accepted' and decided_at > now() - interval '1 day'`)
     const filler = await getKnowledge('', once)
     for (let i = rows[0]!.n; i < AGENT_ACCEPT_CAP - 1; i += 1) {
       await pool().query(
@@ -451,6 +451,8 @@ describe('the guards (0.27.0 security review)', () => {
     const raced = await Promise.allSettled([settleProposal(codex, one, 'accepted'), settleProposal(claude, two, 'accepted')])
     expect(raced.filter((r) => r.status === 'fulfilled')).toHaveLength(1)
     expect(raced.find((r) => r.status === 'rejected')).toMatchObject({ reason: expect.objectContaining({ message: expect.stringMatching(/nightly cap/) }) })
+    // Accepts are spent; a duplicate rejected after a learn is counted apart and still goes through.
+    expect((await settleProposal(codex, await make('race-c'), 'rejected')).decision).toBe('rejected')
     await pool().query(`delete from memory_proposals where reason = 'cap-filler'`)
   })
 })

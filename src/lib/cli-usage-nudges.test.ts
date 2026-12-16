@@ -448,21 +448,34 @@ describe('what a task filed or a fact learned while holding work is joined to (C
   const held = [{ number: 5, status: 'doing', claimed_by: 'codex · a@b', project: { key: 'ACME' } }]
   const posted = (seen: Seen[], path: string) => seen.find((s) => s.method === 'POST' && s.path.endsWith(path))?.body
 
-  it('files a task that names the held one under it, and says so', async () => {
+  it('files a task whose text names the held one as its parent under it, and says so', async () => {
     const seen: Seen[] = []
     const base = await serve(addServer({ held }), seen)
-    const { code, stderr } = await run(['add', 'Review leftovers of ACME-5', '--project', 'ACME'], base, 'codex')
+    const { code, stderr } = await run(['add', 'Follow-up to ACME-5: review leftovers', '--project', 'ACME'], base, 'codex')
     expect(code).toBe(0)
     expect(posted(seen, '/projects/ACME/tasks')?.parentRef).toBe('ACME-5')
     expect(stderr).toContain('parent ACME-5')
+    expect(seen.find((s) => s.path.includes('mine=true'))?.path).toContain('limit=100')
   })
 
   it('does the same with --no-start, reading the body too, without claiming anything', async () => {
     const seen: Seen[] = []
     const base = await serve(addServer({ held }), seen)
-    await run(['add', 'Wire the relay', '--project', 'ACME', '--no-start', '--body', 'Found while on ACME-5.'], base, 'claude-code')
+    await run(['add', 'Wire the relay', '--project', 'ACME', '--no-start', '--body', 'Part of ACME-5.'], base, 'claude-code')
     expect(posted(seen, '/projects/ACME/tasks')?.parentRef).toBe('ACME-5')
     expect(claims(seen)).toHaveLength(0)
+  })
+
+  it('reads no parent from a mere mention of the held task, nor from a revert of it', async () => {
+    for (const [title, body] of [
+      ['Review leftovers of ACME-5', 'Seen while on ACME-5.'],
+      ['Undo the cache change', 'Reverts the part of ACME-5 that broke the build.'],
+    ]) {
+      const seen: Seen[] = []
+      const base = await serve(addServer({ held }), seen)
+      await run(['add', title!, '--project', 'ACME', '--no-start', '--body', body!], base, 'codex')
+      expect(posted(seen, '/projects/ACME/tasks')?.parentRef).toBeUndefined()
+    }
   })
 
   it('only hints when the text does not name the held task, and never guesses', async () => {
@@ -494,6 +507,15 @@ describe('what a task filed or a fact learned while holding work is joined to (C
     const base = await serve(addServer({ held }), seen)
     const { code } = await run(['learn', 'Relay retries are capped', '--project', 'ACME', '--body', 'Three tries, then the queue.'], base, 'codex')
     expect(code).toBe(0)
+    expect(posted(seen, '/api/v1/knowledge')?.sourceTaskRef).toBe('ACME-5')
+  })
+
+  it('reads a page wide enough to see every task held, and counts only open ones', async () => {
+    const seen: Seen[] = []
+    const closed = { number: 4, status: 'done', claimed_by: 'codex · a@b', project: { key: 'ACME' } }
+    const base = await serve(addServer({ held: [closed, ...held] }), seen)
+    await run(['learn', 'Relay retries are capped', '--project', 'ACME', '--body', 'Three tries.'], base, 'codex')
+    expect(seen.find((s) => s.path.includes('mine=true'))?.path).toContain('limit=100')
     expect(posted(seen, '/api/v1/knowledge')?.sourceTaskRef).toBe('ACME-5')
   })
 
