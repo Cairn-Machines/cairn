@@ -73,13 +73,17 @@ out under **Breaking** with what to do about it.
 - Migrations 104 and 105 install the tables, columns and triggers and backfill nothing. After
   the deploy, and once Cairn OS's sync has written the anchors, join the sessions already
   recorded: `node scripts/anchors-backfill.mjs --dry-run`, then without `--dry-run`.
-- The noise already recorded is removed by hand: `node scripts/sessions-prune.mjs --dry-run`
-  reads only and prints per class what it would do (memory extraction, no-op scheduled runs,
-  heartbeats by their schedule name: deleted; other scheduled runs: one row per owner,
-  schedule and day, their summaries joined); then run it without `--dry-run`, in batches of
-  500. It looks only at rows already flagged scheduled or named by a heartbeat or a listed
-  cron id, and never deletes one with task refs, files, a join to a record, or anything that
-  points at it (knowledge by id or external id, links, revisions).
+- The noise already recorded is removed by hand: `node scripts/sessions-prune.mjs --dry-run
+  --extractor <the extraction script>` reads only and prints per class what it would do and why
+  each kept row stays; then run it without `--dry-run` (batches of 500). It looks only at rows
+  flagged scheduled or named by a heartbeat or a listed cron id. Extraction runs go, and the
+  knowledge they produced keeps a durable provenance (`extraction:<day>`). Heartbeats and no-op
+  runs go unless they wrote something (a Croft write by their own agent, a message sent), are
+  joined to a record, have knowledge derived from them, or touched a task or file outside their
+  schedule's boilerplate (what it touches on at least 50 runs). The other scheduled runs of one
+  owner, platform, project and schedule family on a day merge into one row: summaries joined
+  with their times, task refs, files, joins and knowledge provenance moved to it. A second run
+  finds nothing more.
 - Give Cairn OS's server a key whose runtime is `cairn-sync`, the only key that writes anchors,
   and set `CAIRN_OS_ORIGIN` on the server for the « Ouvrir dans Cairn OS » links.
 - On a machine whose scheduler runs memory extraction, list its cron id in
