@@ -59,6 +59,18 @@ vi.mock('@/lib/api/vitals', async (importActual) => {
   }
 })
 
+vi.mock('@/lib/api/linking-health', () => ({
+  readLinkingHealth: async () => ({
+    entries: 200,
+    loose: 10,
+    noEntry: 120,
+    dangling: 4,
+    guessed: 1,
+    written: [{ id: 'task-ref', label: 'task named in an entry', count: 14 }],
+    perDay: 14,
+  }),
+}))
+
 const render = async (memory: MemoryUse) => {
   memoryUse.mockReturnValue(memory)
   const { default: VitalsPage } = await import('./page')
@@ -114,5 +126,17 @@ describe('the vitals memory panel shows facts looked up by name', () => {
     expect(html).not.toContain('looked up by name')
     expect(html).not.toContain('NaN')
     expect(html).not.toContain('undefined')
+  })
+})
+
+describe('the vitals linking panel (CAIRN-463)', () => {
+  it('says how much is joined to nothing and what each source wrote', async () => {
+    const html = await render(baseMemory)
+    expect(html).toContain('Is the memory joined up')
+    expect(html).toContain('10 of 200')
+    expect(html).toContain('(5%)')
+    expect(html).toContain('read as their nearest name')
+    expect(html).toContain('task named in an entry')
+    expect(html).toContain('14 a day')
   })
 })

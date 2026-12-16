@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { pool } from '@/lib/db/client'
 import { dreamPlan } from '@/lib/api/memory-dream'
+import { readLinkingHealth } from '@/lib/api/linking-health'
 
 /**
  * Every link source of 100 against the installed SQL (CAIRN-463): what text
@@ -149,6 +150,19 @@ describe('the dream', () => {
     await learn(s('lonely'), 'Lonely', `Done under ${KEY}-2.`)
     const again = await dreamPlan(new Date().toISOString().slice(0, 10))
     expect(again.orphans.map((o) => o.slug)).toContain(s('lonely'))
+  })
+})
+
+describe('linking health', () => {
+  it('counts what is joined to nothing, the dangling references, and what each source wrote', async () => {
+    const before = await readLinkingHealth(24)
+    await learn(s('alone'), 'Alone', `Points at [[${s('never-written')}]].`)
+    const after = await readLinkingHealth(24)
+    expect(after.entries).toBe(before.entries + 1)
+    expect(after.loose).toBe(before.loose + 1)
+    expect(after.dangling).toBe(before.dangling + 1)
+    expect(after.written.find((w) => w.id === 'task-ref')).toMatchObject({ label: 'task named in an entry' })
+    expect(after.written.find((w) => w.id === 'task:title')?.count).toBeGreaterThan(0)
   })
 })
 
