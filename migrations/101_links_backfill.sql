@@ -1,12 +1,14 @@
 -- ===========================================================================
--- 101: what is already written, through 100's rules (CAIRN-463)
+-- 101: the backfill of 100's rules, installed and NOT run (CAIRN-463)
 --
 -- links_backfill() re-runs every text rule over everything already written and
 -- says, per rule, how many links there were before and after. It is the same
 -- functions the triggers call, so the backfill and the triggers cannot
 -- disagree, and it is idempotent: each rule replaces what that rule made from
--- the same text, so a second run changes nothing. Rerun it any time with
--- `node scripts/links-backfill.mjs` (--dry-run rolls back and only counts).
+-- the same text. It is a deliberate step after the deploy, not part of it:
+-- `node scripts/links-backfill.mjs --dry-run` first (counts, rolls back),
+-- then without --dry-run. A migration that rewrote the store unasked had no
+-- dry run on production before the real one.
 -- ===========================================================================
 
 set local lock_timeout = '3s';
@@ -56,15 +58,3 @@ end;
 $$;
 
 revoke all on function links_backfill() from public;
-
-do $$
-declare
-  r record;
-begin
-  for r in select * from links_backfill() loop
-    if r.before <> r.after then
-      raise notice '101: % % % -> %', r.source, r.rule, r.before, r.after;
-    end if;
-  end loop;
-end;
-$$;

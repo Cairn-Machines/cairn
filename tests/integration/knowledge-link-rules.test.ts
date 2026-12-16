@@ -3,6 +3,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { pool } from '@/lib/db/client'
 import { dreamPlan } from '@/lib/api/memory-dream'
 import { readLinkingHealth } from '@/lib/api/linking-health'
+import { removeLink } from '@/lib/api/memory'
+import type { Actor } from '@/lib/api/auth'
 
 /**
  * Every link source of 100 against the installed SQL (CAIRN-463): what text
@@ -125,6 +127,29 @@ describe('links from what is written', () => {
     expect(await linksOf(id)).toEqual([{ rule: 'note-mention', origin: 'mention', target: `${KEY}-2` }])
     await pool().query('delete from task_notes where id = $1', [rows[0].id])
     expect(await linksOf(id)).toEqual([])
+  })
+
+  it('leaves a mention to its note: removing the link by hand removes nothing', async () => {
+    const id = await learn(s('kept-mention'), 'Kept mention', '')
+    await pool().query(`insert into task_notes (task_id, actor_type, actor_id, note) values ($1,'agent',$2,$3)`, [
+      tasks.one,
+      AGENT,
+      `Applied [[${s('kept-mention')}]] here.`,
+    ])
+    const person = { userId: ownerId, actorType: 'human', actorId: 'links@example.test' } as unknown as Actor
+    expect(await removeLink(person, s('kept-mention'), 'relates', `${KEY}-1`)).toBe(false)
+    expect(await linksOf(id)).toEqual([{ rule: 'note-mention', origin: 'mention', target: `${KEY}-1` }])
+  })
+
+  it('reads a retired key only for tasks filed before it was retired, as the app does', async () => {
+    const { rows } = await pool().query(
+      `insert into tasks (project_id, title, actor_type, actor_id, status) values ($1, 'Filed after the rename', 'agent', $2, 'todo')
+       returning number`,
+      [projectId, AGENT],
+    )
+    const late = rows[0].number as number
+    const id = await learn(s('late-key'), 'Late key', `Seen as ${OLD}-${late} and ${OLD}-1.`)
+    expect(await linksOf(id)).toEqual([{ rule: 'task-ref', origin: 'body', target: `${KEY}-1` }])
   })
 
   it("reads a task's title as a mention of the task it names, never as its parent", async () => {

@@ -32,6 +32,22 @@
 
 set local lock_timeout = '3s';
 
+-- A task ref, as the app reads one: a live key, or a retired key for a task
+-- that existed before the key was retired. HOL-114, filed the day after AC
+-- became HOL, was never AC-114 (project-keys.ts, issuedUnderFormerKey).
+create or replace function task_ref_id(p_key text, p_number integer) returns uuid
+language sql
+stable
+set search_path = public
+as $$
+  select coalesce(
+    (select t.id from projects p join tasks t on t.project_id = p.id and t.number = p_number where p.key = p_key),
+    (select t.id from project_former_keys f
+       join tasks t on t.project_id = f.project_id and t.number = p_number
+      where f.key = p_key and t.created_at < f.retired_at
+      limit 1))
+$$;
+
 alter table knowledge_links add column if not exists rule text;
 comment on column knowledge_links.rule is
   'Which rule made an inferred link (wiki, wiki-guess, task-ref, subject-ref, anchor-uri, note-mention); null for a link a person, an agent or the dream added.';
@@ -99,10 +115,34 @@ set search_path = public
 as $$
 declare
   v_text text;
+  v_tasks uuid[];
 begin
   select coalesce(title, '') || chr(10) || coalesce(body, '') into v_text from knowledge where id = p_id;
-  delete from knowledge_links where knowledge_id = p_id and origin = 'body';
-  if v_text is null then return; end if;
+  with gone as (
+    delete from knowledge_links where knowledge_id = p_id and origin = 'body' returning target_task_id
+  )
+  select array_agg(distinct target_task_id) filter (where target_task_id is not null) into v_tasks from gone;
+  if v_text is not null then
+    perform knowledge_links_sync_body(p_id, v_text);
+  end if;
+  -- A body link and a task note's mention of this entry share one key, so
+  -- whichever came second was never written. A body that stops naming a task
+  -- hands the link back to the note that still names the entry.
+  if v_tasks is not null then
+    perform knowledge_mentions_sync(t.id)
+       from unnest(v_tasks) as t(id)
+      where not exists (
+        select 1 from knowledge_links l where l.knowledge_id = p_id and l.target_task_id = t.id)
+        and exists (select 1 from tasks x where x.id = t.id);
+  end if;
+end;
+$$;
+
+create or replace function knowledge_links_sync_body(p_id uuid, v_text text) returns void
+language plpgsql
+set search_path = public
+as $$
+begin
 
   insert into knowledge_links (knowledge_id, rel, target_knowledge_id, origin, rule)
   select p_id, 'relates', k.id, 'body', 'wiki'
@@ -126,14 +166,10 @@ begin
   on conflict do nothing;
 
   insert into knowledge_links (knowledge_id, rel, target_task_id, origin, rule)
-  select distinct p_id, 'relates', t.id, 'body', 'task-ref'
+  select distinct p_id, 'relates', x.id, 'body', 'task-ref'
     from knowledge_body_task_refs(v_text) r
-    join lateral (
-      select p.id from projects p where p.key = r.project_key
-      union
-      select f.project_id from project_former_keys f where f.key = r.project_key
-    ) pr on true
-    join tasks t on t.project_id = pr.id and t.number = r.number
+    cross join lateral (select task_ref_id(r.project_key, r.number) as id) x
+   where x.id is not null
   on conflict do nothing;
 
   insert into knowledge_links (knowledge_id, rel, target_subject_id, origin, rule)
@@ -183,8 +219,13 @@ create or replace function knowledge_mentions_sync(p_task uuid) returns void
 language plpgsql
 set search_path = public
 as $$
+declare
+  v_gone uuid[];
 begin
-  delete from knowledge_links where target_task_id = p_task and origin = 'mention';
+  with gone as (
+    delete from knowledge_links where target_task_id = p_task and origin = 'mention' returning knowledge_id
+  )
+  select array_agg(distinct knowledge_id) into v_gone from gone;
   insert into knowledge_links (knowledge_id, rel, target_task_id, origin, rule)
   select distinct k.id, 'relates', p_task, 'mention', 'note-mention'
     from (
@@ -199,6 +240,17 @@ begin
     cross join lateral knowledge_body_slugs(x.txt) as s(slug)
     join knowledge k on k.slug = s.slug
   on conflict do nothing;
+  -- The other half of the shared key: an entry whose body names this task
+  -- gets its body link back when the note that stood in for it goes.
+  if v_gone is not null then
+    insert into knowledge_links (knowledge_id, rel, target_task_id, origin, rule)
+    select distinct k.id, 'relates', p_task, 'body', 'task-ref'
+      from knowledge k
+      cross join lateral knowledge_body_task_refs(coalesce(k.title, '') || chr(10) || coalesce(k.body, '')) r
+     where k.id = any(v_gone)
+       and task_ref_id(r.project_key, r.number) = p_task
+    on conflict do nothing;
+  end if;
 end;
 $$;
 

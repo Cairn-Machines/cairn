@@ -8,7 +8,8 @@ import { readLinkingHealth } from '@/lib/api/linking-health'
  * The task rules of 102 against the installed SQL (CAIRN-463, round 2): a
  * parent, a follow-up, a dependency, a checkpoint mention and a session joined
  * from what the text says, each under its rule; what is not a rule stays
- * apart; the backfill of 103 is idempotent; and Around draws all of it.
+ * apart; the backfill (scripts/links-backfill.mjs) is idempotent, never makes
+ * a loop and never redoes what a person undid; and Around draws all of it.
  */
 
 const databaseUrl = process.env.DATABASE_URL
@@ -31,6 +32,25 @@ const file = async (title: string, description: string | null = null, parent: st
   return rows[0] as { id: string; number: number; parent_id: string | null; parent_rule: string | null }
 }
 const ref = (t: { number: number }, key = KEY) => `${key}-${t.number}`
+const describe_ = async (id: string, description: string) =>
+  pool().query('update tasks set description = $1 where id = $2', [description, id])
+const parentOf = async (id: string) =>
+  (await pool().query('select parent_id, parent_rule from tasks where id = $1', [id])).rows[0] as {
+    parent_id: string | null
+    parent_rule: string | null
+  }
+const backfill = async () => {
+  const { rows } = await pool().query<{ source: string; rule: string; after: string }>('select * from task_links_backfill()')
+  return (rule: string) => Number(rows.find((r) => r.source === 'skipped' && r.rule === rule)?.after ?? 0)
+}
+const refusal = async (sql: string, params: unknown[]) => {
+  try {
+    await pool().query(sql, params)
+    return null
+  } catch (error) {
+    return (error as { code?: string }).code ?? 'unknown'
+  }
+}
 
 beforeAll(async () => {
   await pool().query('insert into app_users (id, email, encrypted_password) values ($1,$2,$3)', [
@@ -47,6 +67,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await pool().query('delete from sessions where owner_user_id = $1', [ownerId])
   await pool().query('delete from projects where id = any($1::uuid[])', [[projectId, otherId]])
+  await pool().query('delete from subjects where owner_user_id = $1', [ownerId])
   await pool().query('delete from app_users where id = $1', [ownerId])
   await pool().end()
 })
@@ -147,7 +168,10 @@ describe('tasks joined the way their text says', () => {
     expect(placed.rows[0]).toEqual({ parent_id: epic.id, parent_rule: 'parent-phrase', updated_at: stamp })
     expect(first.rows.length).toBeGreaterThan(0)
     const second = await pool().query('select * from task_links_backfill()')
-    expect(second.rows.filter((r: { before: string; after: string }) => r.before !== r.after)).toEqual([])
+    // "skipped" counts this run's skips, and a loop is skipped on every run.
+    expect(
+      second.rows.filter((r: { source: string; before: string; after: string }) => r.source !== 'skipped' && r.before !== r.after),
+    ).toEqual([])
   })
 
   it('draws mentions (weighted, hubs left out), follows and sessions in Around, and counts loose tasks', async () => {
@@ -169,5 +193,160 @@ describe('tasks joined the way their text says', () => {
     expect(health.tasks).toBeGreaterThan(0)
     expect(health.tasksLoose).toBeLessThan(health.tasks)
     expect(health.written.some((w) => w.id === 'follows-phrase')).toBe(true)
+  })
+})
+
+describe('no loops, and what a person undid stays undone', () => {
+  it('two tasks naming each other as parent get one parent, not a loop', async () => {
+    const a = await file('Tidy the relay')
+    const b = await file('Retry the relay')
+    // Written after creation, so only the backfill reads them, in one run.
+    await describe_(a.id, `Follow-up to ${ref(b)}.`)
+    await describe_(b.id, `Part of ${ref(a)}.`)
+    const skipped = await backfill()
+    const [pa, pb] = [await parentOf(a.id), await parentOf(b.id)]
+    expect([pa.parent_id, pb.parent_id].filter(Boolean)).toHaveLength(1)
+    expect(pa.parent_id === b.id || pb.parent_id === a.id).toBe(true)
+    expect(skipped('would make a loop')).toBeGreaterThanOrEqual(1)
+  })
+
+  it('a three-task cycle gets two parents and one skip', async () => {
+    const a = await file('Cycle one')
+    const b = await file('Cycle two')
+    const c = await file('Cycle three')
+    await describe_(a.id, `Child of ${ref(b)}.`)
+    await describe_(b.id, `Child of ${ref(c)}.`)
+    await describe_(c.id, `Child of ${ref(a)}.`)
+    await backfill()
+    const parents = [await parentOf(a.id), await parentOf(b.id), await parentOf(c.id)]
+    expect(parents.filter((p) => p.parent_id)).toHaveLength(2)
+    const { rows } = await pool().query('select task_is_descendant($1, $2) as down', [a.id, a.id])
+    expect(rows[0].down).toBe(true)
+  })
+
+  it('two tasks that depend on each other get one dependency', async () => {
+    const a = await file('Depends one')
+    const b = await file('Depends two')
+    await describe_(a.id, `Depends on ${ref(b)}.`)
+    await describe_(b.id, `Depends on ${ref(a)}.`)
+    await backfill()
+    const { rows } = await pool().query(
+      'select blocked_id from task_deps where blocked_id = any($1::uuid[]) or blocking_id = any($1::uuid[])',
+      [[a.id, b.id]],
+    )
+    expect(rows).toHaveLength(1)
+  })
+
+  it('the database refuses a parent or a dependency that closes a loop, whoever writes it', async () => {
+    const top = await file('Guard top')
+    const mid = await file('Guard middle', null, top.id)
+    const low = await file('Guard low', null, mid.id)
+    expect(await refusal('update tasks set parent_id = $1 where id = $2', [low.id, top.id])).toBe('23514')
+    expect(await refusal('update tasks set parent_id = $1 where id = $1', [top.id])).toBe('23514')
+    const x = await file('Guard x')
+    const y = await file('Guard y')
+    const z = await file('Guard z')
+    await pool().query('insert into task_deps (blocked_id, blocking_id) values ($1, $2), ($2, $3)', [x.id, y.id, z.id])
+    expect(await refusal('insert into task_deps (blocked_id, blocking_id) values ($1, $2)', [z.id, x.id])).toBe('23514')
+    // In one statement too: each row sees the one before it.
+    const p = await file('Guard p')
+    const q = await file('Guard q')
+    expect(
+      await refusal('insert into task_deps (blocked_id, blocking_id) values ($1, $2), ($2, $1)', [p.id, q.id]),
+    ).toBe('23514')
+  })
+
+  it('never puts back a parent, a dependency or a follow-up a person removed', async () => {
+    const epic = await file('Undo epic')
+    const piece = await file('Undo piece', `Child of ${ref(epic)}.`)
+    expect((await parentOf(piece.id)).parent_rule).toBe('parent-phrase')
+    await pool().query('update tasks set parent_id = null where id = $1', [piece.id])
+
+    const first = await file('Undo blocker')
+    const waits = await file('Undo waits')
+    await describe_(waits.id, `Blocked by ${ref(first)}.`)
+    await backfill()
+    await pool().query('delete from task_deps where blocked_id = $1 and blocking_id = $2', [waits.id, first.id])
+
+    const other = await file('Undo other parent')
+    const before = await file('Undo followed')
+    const follows = await file(`Follow-up to ${ref(before)}`, null, other.id)
+    await pool().query('delete from task_links where task_id = $1', [follows.id])
+
+    const skipped = await backfill()
+    expect((await parentOf(piece.id)).parent_id).toBeNull()
+    expect((await pool().query('select 1 from task_deps where blocked_id = $1', [waits.id])).rows).toEqual([])
+    expect((await pool().query('select 1 from task_links where task_id = $1', [follows.id])).rows).toEqual([])
+    expect(skipped('undone by a person')).toBeGreaterThanOrEqual(3)
+  })
+
+  it('reads no parent from a revert, a duplicate, a breakage, or "under" used loosely', async () => {
+    const x = await file('Original work')
+    const reverts = await file('Revert it', `Reverts the part of ${ref(x)} that broke the build.`)
+    const dupe = await file('Same again', `Duplicate of ${ref(x)}; follow-up to ${ref(x)} closed.`)
+    const loose = await file('Approved', `Approved under ${ref(x)}'s rule.`)
+    const on = await file('Picked up', `Follow-up on ${ref(x)}.`)
+    const vague = await file('Vague', `A follow-up on the discussion in ${ref(x)}.`)
+    expect((await parentOf(reverts.id)).parent_id).toBeNull()
+    expect((await parentOf(dupe.id)).parent_id).toBeNull()
+    expect((await parentOf(loose.id)).parent_id).toBeNull()
+    expect((await parentOf(on.id)).parent_id).toBe(x.id)
+    expect((await parentOf(vague.id)).parent_id).toBeNull()
+  })
+
+  it('a parent read from the text brings its subject, as --parent does', async () => {
+    const { rows } = await pool().query(
+      `insert into subjects (owner_user_id, title, stage_id, actor_type, actor_id)
+       values ($1, 'Linking', (select id from lab_stages order by position limit 1), 'agent', $2) returning id`,
+      [ownerId, AGENT],
+    )
+    const subject = rows[0].id as string
+    const epic = await file('Subject epic')
+    await pool().query('update tasks set subject_id = $1 where id = $2', [subject, epic.id])
+    const piece = await file('Subject piece', `Part of ${ref(epic)}.`)
+    const { rows: got } = await pool().query('select subject_id from tasks where id = $1', [piece.id])
+    expect(got[0].subject_id).toBe(subject)
+  })
+})
+
+describe("a body link and a note's mention share one key", () => {
+  const learn = async (slug: string, body: string) => {
+    const { rows } = await pool().query(
+      `insert into knowledge (owner_user_id, slug, title, body, actor_type, actor_id) values ($1,$2,$3,$4,'agent',$5) returning id`,
+      [ownerId, slug, `Entry ${slug}`, body, AGENT],
+    )
+    return rows[0].id as string
+  }
+  const links = async (k: string, task: string) =>
+    (
+      await pool().query('select origin from knowledge_links where knowledge_id = $1 and target_task_id = $2', [k, task])
+    ).rows.map((r: { origin: string }) => r.origin)
+
+  it('hands the link to the note when the body stops naming the task', async () => {
+    const t = await file('Shared key one')
+    const slug = `shared-one-${suffix}`
+    const k = await learn(slug, `Seen in ${ref(t)}.`)
+    await pool().query(`insert into task_notes (task_id, note, actor_type, actor_id) values ($1, $2, 'agent', $3)`, [
+      t.id,
+      `See [[${slug}]].`,
+      AGENT,
+    ])
+    expect(await links(k, t.id)).toEqual(['body'])
+    await pool().query('update knowledge set body = $1 where id = $2', ['Nothing named any more.', k])
+    expect(await links(k, t.id)).toEqual(['mention'])
+  })
+
+  it('hands it back to the body when the note goes', async () => {
+    const t = await file('Shared key two')
+    const slug = `shared-two-${suffix}`
+    const k = await learn(slug, 'Nothing named yet.')
+    const { rows } = await pool().query(
+      `insert into task_notes (task_id, note, actor_type, actor_id) values ($1, $2, 'agent', $3) returning id`,
+      [t.id, `See [[${slug}]].`, AGENT],
+    )
+    expect(await links(k, t.id)).toEqual(['mention'])
+    await pool().query('update knowledge set body = $1 where id = $2', [`Seen in ${ref(t)}.`, k])
+    await pool().query('delete from task_notes where id = $1', [rows[0].id])
+    expect(await links(k, t.id)).toEqual(['body'])
   })
 })

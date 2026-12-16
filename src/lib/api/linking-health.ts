@@ -68,8 +68,9 @@ export const readLinkingHealth = async (hours: number): Promise<LinkingHealth> =
       `select coalesce(rule, origin) as id, count(*)::int as n from knowledge_links
         where created_at > now() - make_interval(hours => $1) group by 1
        union all
+       -- A mention's created_at is the date of its text; written_at is when it was written (102).
        select 'task:' || source, count(*)::int from task_mentions
-        where created_at > now() - make_interval(hours => $1) group by 1
+        where written_at > now() - make_interval(hours => $1) group by 1
        union all
        select rule, count(*)::int from task_links
         where created_at > now() - make_interval(hours => $1) group by 1
@@ -78,7 +79,7 @@ export const readLinkingHealth = async (hours: number): Promise<LinkingHealth> =
         where rule is not null and created_at > now() - make_interval(hours => $1) group by 1
        union all
        select rule, count(*)::int from session_mentions
-        where created_at > now() - make_interval(hours => $1) group by 1`,
+        where written_at > now() - make_interval(hours => $1) group by 1`,
       [hours],
     ),
     pool().query<{ tasks: number; loose: number }>(
