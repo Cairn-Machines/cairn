@@ -357,7 +357,8 @@ problem.
   `--project` or `--entity` runs the local `cairn-os learn` and writes nothing here, and the
   server refuses such a fact from any other key. The two stores are joined by `cos://` anchors:
   `cairn about P-12` lists what is held on a record and the sessions joined to it, with its link
-  in the Cairn OS console (`CAIRN_OS_ORIGIN`); a company session is kept as a stub (times, agent,
+  in the Cairn OS console (`CAIRN_OS_ORIGIN`); a session about company work (its `CAIRN_ABOUT`
+  names a client, lead, member, subject or the organisation) is kept as a stub (times, agent,
   task refs, files), its words in Cairn OS.
 - **Kinds and states.** An entry is a `fact`, `preference`, `decision`, `lesson` or `episode`,
   and `active`, `proposed` or `archived`. `cairn remember "<claim>" --kind …` writes one line

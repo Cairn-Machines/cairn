@@ -341,7 +341,8 @@ export const upsertSession = async (actor: Actor, raw: SessionUpsert) => {
   // What it is about, from what started it, the cairn-os commands it ran and the tasks it worked:
   // never from its summary (COS-2417).
   const { joins, unresolved } = await resolveSessionJoins({ about: input.about ?? [], cosRefs: input.cosRefs ?? [], taskRefs })
-  const stub = Boolean(input.stub) || isCompanySession(joins)
+  const stub = Boolean(input.stub) ||
+    isCompanySession(joins, { about: input.about, platform: input.platformSource, scheduled: input.scheduled })
   if (stub) input = stubbed(input)
   // The runs of one schedule on one day are one row: a sweep every half hour is one line a day, not 48.
   const collapse = Boolean(input.scheduled && input.scheduleKey)
@@ -350,7 +351,7 @@ export const upsertSession = async (actor: Actor, raw: SessionUpsert) => {
     owner_user_id: actor.userId,
     // A Cairn OS key's session is outside text to the dream (B3), and so is a company session.
     memory_source: stub ? CAIRN_OS_SOURCE : memorySourceOf(actor),
-    external_id: collapse ? scheduleRowId(input.scheduleKey!, input.startedAt ?? input.endedAt) : input.externalId,
+    external_id: collapse ? scheduleRowId(actor.userId, input.scheduleKey!, input.startedAt ?? input.endedAt) : input.externalId,
     platform_source: input.platformSource,
     // Hooks may report the runtime name, but the authenticated key owns the
     // identity. Qualify caller-supplied names just like every other durable
@@ -413,7 +414,7 @@ const upsertScheduleRow = async (row: Record<string, unknown>): Promise<SessionR
   try {
     const { rows } = await pool().query<SessionRow>(
       `insert into sessions (${columns.join(', ')}) values (${columns.map((_, i) => `$${i + 1}`).join(', ')})
-       on conflict (platform_source, external_id) do update set
+       on conflict (owner_user_id, platform_source, external_id) where schedule_key is not null do update set
          agent_id = coalesce(excluded.agent_id, sessions.agent_id),
          started_at = least(sessions.started_at, excluded.started_at),
          ended_at = greatest(sessions.ended_at, excluded.ended_at),
@@ -429,9 +430,11 @@ const upsertScheduleRow = async (row: Record<string, unknown>): Promise<SessionR
          scheduled = true,
          stub = sessions.stub or excluded.stub,
          memory_source = coalesce(sessions.memory_source, excluded.memory_source)
+       where sessions.owner_user_id = excluded.owner_user_id
        returning ${COLUMNS}`,
       values,
     )
+    if (!rows[0]) throw Object.assign(new Error('That schedule row is not yours.'), { code: '23505' })
     return normalizeDatabaseValue(rows[0]) as SessionRow
   } catch (error) {
     throw Object.assign(new Error(error instanceof Error ? error.message : 'Could not record.'), { code: (error as { code?: string }).code })

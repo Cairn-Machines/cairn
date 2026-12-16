@@ -15,7 +15,9 @@ export const platformSource = z.enum(PLATFORM_SOURCES)
 export const sessionUpsert = z.object({
   /** The run was started by a schedule rather than a person. */
   scheduled: z.boolean().optional(),
-  externalId: z.string().min(1).max(200),
+  externalId: z.string().min(1).max(200)
+    // The server names the rows a schedule's runs share (schedule:<owner>:<key>:<day>); a client never does.
+    .refine((id) => !id.startsWith('schedule:'), 'externalId may not start with "schedule:": the server names schedule rows'),
   platformSource: platformSource.default('claude'),
   agentId: z.string().max(80).optional().describe(
     'Runtime name reported by the session hook. The server qualifies it with the authenticated user identity.',

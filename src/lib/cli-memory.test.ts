@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { createServer, type Server } from 'node:http'
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
@@ -318,10 +318,14 @@ describe('cairn about, when the live label cannot be read', () => {
 
 
 /** The CLI alone on PATH beside a fake cairn-os, or none: a real cairn-os on this machine is never run. */
-const runIsolated = async (args: string[], base: string, cairnOs: string | null, env: Record<string, string> = {}) => {
+const runIsolated = async (args: string[], base: string, cairnOs: string | null, env: Record<string, string> = {}, projectMap?: Record<string, string>) => {
   const dir = await mkdtemp(join(tmpdir(), 'cairn-forward-path-'))
   const home = await mkdtemp(join(tmpdir(), 'cairn-forward-home-'))
   directories.push(dir, home)
+  if (projectMap) {
+    await mkdir(join(home, '.cairn'), { recursive: true })
+    await writeFile(join(home, '.cairn', 'projects.json'), JSON.stringify(projectMap))
+  }
   if (cairnOs !== null) {
     await writeFile(join(dir, 'cairn-os'), `#!/bin/sh\nprintf '%s\\0' "$@" > "${dir}/argv"\n${cairnOs}\n`)
     await chmod(join(dir, 'cairn-os'), 0o755)
@@ -367,7 +371,7 @@ describe('a company fact: say what it is about; the address picks the store', ()
     expect(seen).toEqual([])
   })
 
-  it('learn sends its title and body as one claim, and never infers a project from the directory', async () => {
+  it('learn sends its title and body as one claim when the directory maps to no project', async () => {
     const seen: Seen[] = []
     const base = await serve({}, seen)
     const lead = 'cos://acme/lead/l3'
@@ -405,6 +409,28 @@ describe('a company fact: say what it is about; the address picks the store', ()
     expect(r.code).not.toBe(0)
     expect(r.stderr).toContain('cairn-os refused: Introuvable')
     expect(seen).toEqual([])
+  })
+
+  it('keeps a fact about a chantier here: a chantier is also code', async () => {
+    const seen: Seen[] = []
+    const base = await serve({ 'POST /api/v1/knowledge': { slug: 'x' } }, seen)
+    const chantier = 'cos://acme/project/p1'
+    const r = await runIsolated(['remember', 'The chantier deploys from the release branch', '--about', chantier], base, KEPT)
+    expect(r.code).toBe(0)
+    expect(r.argv).toBeNull()
+    expect(writes(seen)[0]?.body).toMatchObject({ about: [chantier] })
+  })
+
+  it('keeps it here when the checkout names its project, or with --global: only an explicit company address forwards', async () => {
+    const seen: Seen[] = []
+    const base = await serve({ 'POST /api/v1/knowledge': { slug: 'x' }, 'GET /api/v1/projects/BOUS/tasks?mine=true&limit=100': { tasks: [] } }, seen)
+    const mapped = await runIsolated(['learn', 'Acme exports in Latin-1', '--body', 'Seen in their CSV.', '--about', uri], base, KEPT, {}, { [process.cwd()]: 'BOUS' })
+    expect(mapped.code).toBe(0)
+    expect(mapped.argv).toBeNull()
+    expect(writes(seen)[0]?.body).toMatchObject({ projects: ['BOUS'], about: [uri] })
+    const global = await runIsolated(['remember', 'Acme exports in Latin-1', '--about', uri, '--global'], base, KEPT)
+    expect(global.argv).toBeNull()
+    expect(writes(seen)).toHaveLength(2)
   })
 
   it('leaves the other Cairn OS kinds where they were', async () => {

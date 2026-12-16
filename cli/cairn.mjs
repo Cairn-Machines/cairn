@@ -5205,16 +5205,17 @@ const resolveRecord = (uri, mayResolveRecords = false) => {
 
 /**
  * Say what it is about; the address picks the store (COS-2417). A company
- * record (the kinds of COMPANY_RECORD_KINDS in src/schemas/memory.ts; this
+ * record named by --about (COMPANY_WORK_KINDS in src/schemas/memory.ts; this
  * file has no imports) is Cairn OS memory; code and systems are Croft's.
  */
 const THE_RULE = 'say what it is about; the address picks the store.'
-const COMPANY_RECORD_KINDS = new Set(['org', 'member', 'client', 'lead', 'project', 'subject'])
+// A chantier (project) is also code: a fact about one stays here (COMPANY_WORK_KINDS on the server).
+const COMPANY_FACT_KINDS = new Set(['org', 'member', 'client', 'lead', 'subject'])
 const FORWARD_TIMEOUT_MS = 30_000
 
 const companyRecordOf = (uri) => {
   const m = /^cos:\/\/([^/]+)\/([a-z]+)\/(\S+)$/.exec(uri)
-  return m && COMPANY_RECORD_KINDS.has(m[2]) ? { uri, ledger: m[1], kind: m[2] } : null
+  return m && COMPANY_FACT_KINDS.has(m[2]) ? { uri, ledger: m[1], kind: m[2] } : null
 }
 
 /**
@@ -5226,7 +5227,9 @@ const companyRecordOf = (uri) => {
  * fact is Croft's.
  */
 const forwardCompanyFact = async (about, title, body) => {
-  if (flags.project !== undefined || flags.entity !== undefined) return false
+  // Only what --about names explicitly, with no scope of Croft's own: a project, an entity,
+  // a person, an agent or --global keeps the fact here.
+  if (['project', 'entity', 'person', 'agent', 'global'].some((name) => flags[name] !== undefined)) return false
   const records = about.map(companyRecordOf).filter(Boolean)
   if (!records.length) return false
   if (about.length > 1) {
@@ -6836,9 +6839,34 @@ const commands = {
   async learn() {
     const title = need(positional[0], 'usage: cairn learn "<title>" --body -')
     const body = await resolveValue(flags.body ?? '')
-    // Before the body check: a company fact goes to Cairn OS as a claim, with or without one.
     const about = flags.about ? splitList(flags.about) : []
-    if (await forwardCompanyFact(about, title, body)) return
+    const chosen = splitList(flags.project)
+    const entities = flags.entity ? splitList(flags.entity) : []
+
+    // Only when nothing was chosen, so the common path costs nothing extra.
+    // The local map answers most of the time; the git remote answers where it
+    // cannot — a second clone, a worktree, a directory nobody ran `cairn map`
+    // in — and only the server can turn a remote into a project, so it is
+    // asked. This is the same resolution `cairn context` performs, and the
+    // same principle as resolving a task's project from the repository rather
+    // than the path (CAIRN-123).
+    let here = null
+    if (!chosen.length && !entities.length && !flags.global) {
+      const cwd = process.cwd()
+      here = projectForDir(cwd)
+      if (!here) {
+        const remote = gitRemote(cwd)
+        if (remote) {
+          const params = new URLSearchParams({ cwd, repo: remote })
+          const seen = await request('GET', `/api/v1/context?${params}`, undefined, { soft: true })
+          here = seen?.project ?? null
+        }
+      }
+    }
+
+    // Before the body check: a company fact goes to Cairn OS as a claim, with or without one.
+    // A project this checkout supplies makes it engineering: it stays here.
+    if (!here && await forwardCompanyFact(about, title, body)) return
     // A bare title reads in every list exactly like a fact with an
     // explanation behind it. The server refuses it too (CAIRN-289); saying so
     // here saves the round trip and names the flag.
@@ -6875,29 +6903,6 @@ const commands = {
      * refused to file a task without a project; this is the same rule for the
      * half that travels further.
      */
-    const chosen = splitList(flags.project)
-    const entities = flags.entity ? splitList(flags.entity) : []
-
-    // Only when nothing was chosen, so the common path costs nothing extra.
-    // The local map answers most of the time; the git remote answers where it
-    // cannot — a second clone, a worktree, a directory nobody ran `cairn map`
-    // in — and only the server can turn a remote into a project, so it is
-    // asked. This is the same resolution `cairn context` performs, and the
-    // same principle as resolving a task's project from the repository rather
-    // than the path (CAIRN-123).
-    let here = null
-    if (!chosen.length && !entities.length && !flags.global) {
-      const cwd = process.cwd()
-      here = projectForDir(cwd)
-      if (!here) {
-        const remote = gitRemote(cwd)
-        if (remote) {
-          const params = new URLSearchParams({ cwd, repo: remote })
-          const seen = await request('GET', `/api/v1/context?${params}`, undefined, { soft: true })
-          here = seen?.project ?? null
-        }
-      }
-    }
 
     if (!chosen.length && !entities.length && !flags.global && !here) {
       die(

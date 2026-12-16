@@ -57,7 +57,13 @@ alter table sessions add constraint sessions_schedule_key_shape
 comment on column sessions.stub is
   'A company session (joined to a client, lead, member or subject): kept as times, agent, task refs and files; its words live in Cairn OS.';
 comment on column sessions.schedule_key is
-  'The schedule a scheduled run belongs to (a cron id, or a hash of its prompt): one row per schedule per day.';
+  'The schedule a scheduled run belongs to (a cron id, or a hash of its prompt): one row per owner, schedule and day.';
+
+-- The row one owner's runs of a schedule share on a day. Its external id carries the owner
+-- (schedule:<owner>:<key>:<day>) and the server alone writes it: a client cannot name another
+-- owner's row. No row has a schedule key yet, so the build is immediate.
+create unique index if not exists sessions_schedule_row_owner
+  on sessions (owner_user_id, platform_source, external_id) where schedule_key is not null;
 
 create table if not exists session_anchors (
   session_id uuid not null references sessions(id) on delete cascade,

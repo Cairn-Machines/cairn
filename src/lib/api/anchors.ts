@@ -10,7 +10,7 @@ import {
   ANCHOR_ALIAS,
   ANCHOR_KIND_OF_COS,
   COMPANY_RECORD_KINDS,
-  STUB_RECORD_KINDS,
+  COMPANY_WORK_KINDS,
   cosKindOf,
   isUriError,
   looksLikeUri,
@@ -41,6 +41,24 @@ export const anchorWriteProblem = (actor: Pick<Actor, 'actorType' | 'memorySourc
     : "Anchors of Cairn OS records are written by Cairn OS's own sync key, never by hand or by another agent: Cairn OS adds them as its records open."
 
 export type AnchorRow = { id: string; key: string; kind: string; ref: string | null; alias: string | null }
+
+/** The runtimes of Cairn OS's server keys: its server (`cairn`) and its sync (`cairn-sync`). */
+export const BACKFILL_READ_RUNTIMES: ReadonlySet<string> = new Set(['cairn', ANCHOR_SYNC_RUNTIME])
+
+/**
+ * Cairn OS's backfill reads (real sessions, company knowledge) cross every owner: only its server
+ * keys read them, never another Cairn OS key such as the hands' VM.
+ */
+export const backfillReadProblem = (actor: Pick<Actor, 'actorType' | 'memorySource' | 'agentName'>): string | null =>
+  actor.actorType === 'agent' && BACKFILL_READ_RUNTIMES.has(actor.agentName ?? '') && memorySourceOf(actor) === CAIRN_OS_SOURCE
+    ? null
+    : "Cairn OS's backfill read, for its server keys (runtime cairn or cairn-sync) only."
+
+/** The list of anchors: Cairn OS keys and people signed in, not every agent key. */
+export const anchorListProblem = (actor: Pick<Actor, 'actorType' | 'memorySource' | 'agentName'>): string | null =>
+  actor.actorType === 'human' || (actor.actorType === 'agent' && memorySourceOf(actor) === CAIRN_OS_SOURCE)
+    ? null
+    : 'The list of anchors is read by Cairn OS keys and people signed in. An agent asks about one record: cairn about <uri|anchor>.'
 
 /** The anchor kind a cos:// record takes, or why it takes none. */
 export const anchorKindFor = (ref: string, asked?: AnchorKind): AnchorKind | { error: string } => {
@@ -362,9 +380,21 @@ export const resolveSessionJoins = async (
   return { joins, unresolved }
 }
 
-/** A session joined to a client, a lead, a member or a subject keeps no words in Croft. */
-export const isCompanySession = (joins: readonly Pick<SessionJoin, 'ref'>[]): boolean =>
-  joins.some((j) => STUB_RECORD_KINDS.has(cosKindOf(j.ref) ?? ''))
+const companyWork = (ref: string | null | undefined) => COMPANY_WORK_KINDS.has(cosKindOf(ref ?? null) ?? '')
+
+/**
+ * Company work keeps no words in Croft: a session whoever started it said is about a client, a lead,
+ * a member, a subject or the organisation (CAIRN_ABOUT), or an OpenClaw scheduled run joined to one.
+ * Working a task anchored to a client or reading a record through cairn-os does not make a coding
+ * session a stub: it keeps its words and gets the join.
+ */
+export const isCompanySession = (
+  joins: readonly Pick<SessionJoin, 'ref' | 'rule'>[],
+  run: { about?: readonly string[]; platform?: string; scheduled?: boolean } = {},
+): boolean =>
+  (run.about ?? []).some(companyWork) ||
+  joins.some((j) => j.rule === 'explicit' && companyWork(j.ref)) ||
+  (run.platform === 'openclaw' && Boolean(run.scheduled) && joins.some((j) => companyWork(j.ref)))
 
 /** Writes the explicit and cos-cli joins; task and project joins are kept by trigger (104). */
 export const writeSessionJoins = async (sessionId: string, joins: readonly SessionJoin[]): Promise<void> => {
@@ -378,6 +408,6 @@ export const writeSessionJoins = async (sessionId: string, joins: readonly Sessi
   )
 }
 
-/** The id under which the runs of one schedule on one day share a row. */
-export const scheduleRowId = (scheduleKey: string, at: string | null | undefined): string =>
-  `schedule:${scheduleKey}:${(at ?? new Date().toISOString()).slice(0, 10)}`
+/** The id under which one owner's runs of one schedule on one day share a row: never another owner's. */
+export const scheduleRowId = (ownerId: string, scheduleKey: string, at: string | null | undefined): string =>
+  `schedule:${ownerId}:${scheduleKey}:${(at ?? new Date().toISOString()).slice(0, 10)}`

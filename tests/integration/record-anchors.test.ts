@@ -93,6 +93,11 @@ describe('anchors of Cairn OS records', () => {
   it('refuses a fact about a company record alone from a coding key, and keeps one with a project', async () => {
     await expect(prepareMemory(claude, { title: 'Prefers calls', body: 'x', about: [uri('client', 'c4')] }))
       .rejects.toMatchObject({ code: 'conflict', message: expect.stringMatching(/^company_fact: /) })
+    // A chantier is also code, and the dream (maintenance key) only re-files what is here: neither is refused for it.
+    const refusal = (actor: Actor, about: string) =>
+      prepareMemory(actor, { title: 'Deploys from the release branch', body: 'x', about: [about] }).then(() => '', (e: Error) => e.message)
+    expect(await refusal(claude, uri('project', 'p1'))).not.toMatch(/company_fact/)
+    expect(await refusal(actorFor({ agentName: 'maintenance', actorId: 'maintenance · ra@example.test' }), uri('client', 'c4'))).not.toMatch(/company_fact/)
     const prepared = await prepareMemory(claude, { title: 'Importer reads semicolons', body: 'The CSV dialect.', about: [uri('client', 'c4')], projects: [KEY] })
     const row = await createKnowledge(claude, { slug: `csv-dialect-${suffix}`, title: 'Importer reads semicolons', body: 'The CSV dialect.', labels: [], projects: [KEY], entities: [] }, prepared.extras)
     expect(row?.slug).toBe(`csv-dialect-${suffix}`)
@@ -110,25 +115,39 @@ describe('sessions joined to records', () => {
     expect(rows.map((r) => r.rule)).toEqual(['project'])
   })
 
-  it('keeps a company session as a stub: explicit about, a cairn-os command, or a task about a client', async () => {
+  it('keeps company work as a stub: an explicit about, or an OpenClaw scheduled run on a record', async () => {
     const explicit = await record(claude, { externalId: `exp-${suffix}`, platformSource: 'openclaw', about: [uri('lead', 'l3')], request: 'Call notes about the lead', learned: 'They want it in March.' })
     expect(explicit.stub).toBe(true)
-    const cli = await record(claude, { externalId: `cli-${suffix}`, platformSource: 'openclaw', cosRefs: ['C-4'], request: 'Quote follow-up', files: ['notes.md'] })
-    expect(cli.stub).toBe(true)
-    const clientId = (await pool().query('select id from entities where ref = $1', [uri('client', 'c4')])).rows[0].id
-    const taskId = (await pool().query('select id from tasks where project_id = $1 and number = 1', [projectId])).rows[0].id
-    await pool().query("insert into task_anchors (task_id, entity_id) values ($1, $2)", [taskId, clientId])
-    const viaTask = await record(claude, { externalId: `task-${suffix}`, platformSource: 'claude', taskRefs: [`${KEY}-1`], request: 'Client importer work', completed: 'Shipped.' })
-    expect(viaTask.stub).toBe(true)
+    const sweep = await record(claude, { externalId: `sweep-cli-${suffix}`, platformSource: 'openclaw', scheduled: true, cosRefs: ['C-4'], request: 'Quote follow-up', files: ['notes.md'] })
+    expect(sweep.stub).toBe(true)
     const { rows } = await pool().query(
       'select external_id, request, learned, completed, stub, memory_source, files from sessions where external_id = any($1) order by external_id',
-      [[`exp-${suffix}`, `cli-${suffix}`, `task-${suffix}`]])
+      [[`exp-${suffix}`, `sweep-cli-${suffix}`]])
     for (const row of rows) expect(row).toMatchObject({ request: null, learned: null, completed: null, stub: true, memory_source: 'cairn-os' })
-    expect(rows.find((r) => r.external_id === `cli-${suffix}`)?.files).toEqual(['notes.md'])
+    expect(rows.find((r) => r.external_id === `sweep-cli-${suffix}`)?.files).toEqual(['notes.md'])
     // A re-post with words does not bring them back.
     await record(claude, { externalId: `exp-${suffix}`, platformSource: 'openclaw', request: 'Again', learned: 'More words' })
     const again = await pool().query('select request, learned from sessions where external_id = $1', [`exp-${suffix}`])
     expect(again.rows[0]).toEqual({ request: null, learned: null })
+  })
+
+  it('keeps the words of a coding session that read a record through cairn-os or worked a task about a client: it only joins', async () => {
+    const cli = await record(claude, { externalId: `cli-${suffix}`, platformSource: 'claude', cosRefs: ['C-4'], request: 'Quote export bug', files: ['notes.md'] })
+    expect(cli.stub).toBe(false)
+    const clientId = (await pool().query('select id from entities where ref = $1', [uri('client', 'c4')])).rows[0].id
+    const taskId = (await pool().query('select id from tasks where project_id = $1 and number = 1', [projectId])).rows[0].id
+    await pool().query("insert into task_anchors (task_id, entity_id) values ($1, $2)", [taskId, clientId])
+    const viaTask = await record(claude, { externalId: `task-${suffix}`, platformSource: 'claude', taskRefs: [`${KEY}-1`], request: 'Client importer work', completed: 'Shipped.' })
+    expect(viaTask.stub).toBe(false)
+    const { rows } = await pool().query(
+      `select s.external_id, s.request, s.stub, array_agg(sa.rule order by sa.rule) as rules from sessions s
+         join session_anchors sa on sa.session_id = s.id and sa.entity_id = $2
+        where s.external_id = any($1) group by 1, 2, 3 order by 1`,
+      [[`cli-${suffix}`, `task-${suffix}`], clientId])
+    expect(rows).toEqual([
+      { external_id: `cli-${suffix}`, request: 'Quote export bug', stub: false, rules: ['cos-cli'] },
+      { external_id: `task-${suffix}`, request: 'Client importer work', stub: false, rules: ['task'] },
+    ])
   })
 
   it('reaches sessions recorded before a task got its anchor', async () => {
@@ -149,9 +168,9 @@ describe('sessions joined to records', () => {
       const about = await anchorAbout(claude, uri('client', 'c4'))
       expect(about.anchor).toMatchObject({ alias: 'C-4', label: 'client C-4' })
       expect(about.openIn).toBe(`https://os.example.test/app/ref?uri=${encodeURIComponent(uri('client', 'c4'))}`)
-      expect(about.sessions.count).toBe(2)
-      expect(about.sessions.stubs).toBe(2)
-      expect(about.sessions.results.every((s) => s.request === null)).toBe(true)
+      expect(about.sessions.count).toBe(3)
+      expect(about.sessions.stubs).toBe(1)
+      expect(about.sessions.results.filter((s) => s.stub).every((s) => s.request === null)).toBe(true)
     } finally {
       delete process.env.CAIRN_OS_ORIGIN
     }
@@ -174,6 +193,27 @@ describe('sessions joined to records', () => {
     expect(rows[0].task_refs).toEqual([`${KEY}-2`])
     expect(rows[0].tool_calls).toBe(6)
     expect(new Date(rows[0].ended_at).toISOString()).toBe('2026-03-02T10:00:00.000Z')
+  })
+
+  it("never merges another owner's run of the same schedule into a row", async () => {
+    const otherId = randomUUID()
+    await pool().query('insert into app_users (id, email, encrypted_password) values ($1,$2,$3)', [otherId, `ra-other-${otherId}@example.test`, 'not-used'])
+    try {
+      const other = actorFor({ userId: otherId, actorId: 'claude-code · other@example.test', rateKey: `ra-${otherId}` })
+      const run = (actor: Actor, id: string) => record(actor, {
+        externalId: id, platformSource: 'openclaw', scheduled: true, scheduleKey: `shared${suffix}`,
+        startedAt: '2026-03-05T08:00:00.000Z', endedAt: '2026-03-05T08:00:00.000Z', taskRefs: [], files: ['mine.md'], request: 'sweep',
+      })
+      const mine = await run(claude, `own-1-${suffix}`)
+      const theirs = await run(other, `own-2-${suffix}`)
+      expect(theirs.session.id).not.toBe(mine.session.id)
+      const { rows } = await pool().query('select owner_user_id, schedule_runs from sessions where id = $1', [mine.session.id])
+      expect(rows[0]).toEqual({ owner_user_id: ownerId, schedule_runs: [`own-1-${suffix}`] })
+      expect(() => sessionUpsert.parse({ externalId: mine.session.external_id })).toThrow(/schedule rows/)
+    } finally {
+      await pool().query('delete from sessions where owner_user_id = $1', [otherId])
+      await pool().query('delete from app_users where id = $1', [otherId])
+    }
   })
 
   it('leaves scheduled runs and stubs out of the dream and of the real-work list', async () => {

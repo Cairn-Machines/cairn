@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { route } from '@/lib/api/handler'
 import { ok, fail } from '@/lib/api/response'
 import { listSessions, sessionCursor, upsertSession } from '@/lib/api/sessions'
-import { CAIRN_OS_SOURCE, memorySourceOf } from '@/lib/api/memory-access'
+import { backfillReadProblem } from '@/lib/api/anchors'
 import { PLATFORM_SOURCES, sessionUpsert } from '@/schemas/session'
 
 export const dynamic = 'force-dynamic'
@@ -24,9 +24,8 @@ export const GET = route({
     const parsed = listQuery.safeParse(Object.fromEntries(url.searchParams))
     if (!parsed.success) return fail('validation_failed', 'Bad filters.', { issues: parsed.error.issues })
     const { real, ...filters } = parsed.data
-    if (real && memorySourceOf(actor) !== CAIRN_OS_SOURCE) {
-      return fail('forbidden', "real=1 is Cairn OS's backfill read, for a Cairn OS key; list sessions without it.")
-    }
+    const refused = real ? backfillReadProblem(actor) : null
+    if (refused) return fail('forbidden', `real=1: ${refused} List sessions without it.`)
 
     let rows
     try {
@@ -71,8 +70,9 @@ export const GET = route({
  * which fires every turn; OpenClaw's runs from a reconciler that may sweep a
  * session a hook already recorded. Both must be able to post repeatedly
  * without producing a second row. A scheduled run with a scheduleKey shares
- * one row per schedule per day; a session about a client, a lead, a member or
- * a subject is kept as a stub (COS-2417).
+ * one row per owner, schedule and day; a session whose `about` names a client,
+ * a lead, a member, a subject or the organisation, or an OpenClaw scheduled
+ * run joined to one, is kept as a stub (COS-2417).
  */
 export const POST = route({
   schema: sessionUpsert,
@@ -84,6 +84,7 @@ export const POST = route({
       if (error instanceof Error && 'code' in error && error.code === 'PZ001') {
         return fail('session_closed', error.message)
       }
+      if (error instanceof Error && 'code' in error && error.code === '23505') return fail('conflict', error.message)
       return fail('validation_failed', error instanceof Error ? error.message : 'Could not record.')
     }
   },

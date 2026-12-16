@@ -9,6 +9,7 @@ import {
   isExtractionPrompt,
   isHeartbeat,
   scheduleKeyFor,
+  skipReason,
   // @ts-expect-error a plain ESM hook, run by node without a TS loader
 } from '../../hooks/cairn-session-end.mjs'
 
@@ -408,13 +409,19 @@ describe('the session-end hook', () => {
     })
 
     it('does not record the hourly heartbeat now that it has a request', async () => {
-      const path = rollout('bbbbbbbb-2222-3333-4444-555555555555', [
+      const heartbeat = () => rollout(`${String(Math.random()).slice(2, 10).padEnd(8, '0')}-2222-3333-4444-555555555555`, [
         say('user', turn('Follow the heartbeat monitor scratch context when provided.')),
         say('assistant', 'HEARTBEAT_OK'),
         say('user', turn('Check the status report and reply.')),
         say('assistant', 'HEARTBEAT_OK'),
       ])
-      await run({ transcript_path: path }, { FAKE_MODE: 'fail', CAIRN_PLATFORM: 'openclaw' })
+      // Words no pattern knows are a person's (COS-2417): the machine names its own heartbeat prompt.
+      await run({ transcript_path: heartbeat() }, { FAKE_MODE: 'fail', CAIRN_PLATFORM: 'openclaw' })
+      expect(lines('cli.jsonl')).toHaveLength(1)
+      rmSync(join(dir, 'cli.jsonl'), { force: true })
+      mkdirSync(join(dir, '.cairn'), { recursive: true })
+      writeFileSync(join(dir, '.cairn', 'config.json'), JSON.stringify({ scheduledPrompts: ['Check the status report'] }))
+      await run({ transcript_path: heartbeat() }, { FAKE_MODE: 'fail', CAIRN_PLATFORM: 'openclaw' })
       expect(lines('cli.jsonl')).toEqual([])
     })
 
@@ -853,6 +860,38 @@ describe('scheduled runs, heartbeats and Cairn OS anchors (COS-2417)', () => {
     const [args] = lines('cli.jsonl')
     expect(args).toContain('--scheduled')
     expect(argValue(args, '--schedule-key')).toMatch(/^p-[0-9a-f]{16}$/)
+  })
+
+  it('never skips or flags a conversation a person had because one heartbeat turn landed in it', async () => {
+    const path = rollout([
+      say('user', 'Check why the invoice export timed out yesterday'),
+      shell('cat logs/export.log'),
+      say('user', 'Read HEARTBEAT.md if it exists. Follow it strictly.'),
+      codex('response_item', { type: 'function_call', name: 'heartbeat_respond', arguments: '{}' }),
+      say('assistant', 'HEARTBEAT_OK'),
+    ])
+    await run({ transcript_path: path }, OPENCLAW)
+    const [args] = lines('cli.jsonl')
+    expect(args).toBeDefined()
+    expect(args).not.toContain('--scheduled')
+    expect(args).not.toContain('--schedule-key')
+    expect(await dryRun(path, OPENCLAW)).toMatchObject({ scheduled: false, heartbeat: false, skip: null })
+    expect(skipReason({ prompts: ['Fix the export'], heartbeat: true, scheduled: true, requests: ['Fix the export'], edited: new Set() })).toBeNull()
+  })
+
+  it('counts cairn-os acts and task refs as work for a scheduled run', async () => {
+    const path = rollout([
+      say('user', `[cron:${SWEEP_CRON} company-session-prep] Prep mode: sweep what is new.`),
+      shell('cairn-os note L-3 "relance envoyée" --json'),
+    ])
+    expect(await dryRun(path, OPENCLAW)).toMatchObject({ scheduled: true, evidence: true, skip: null })
+    expect(hasEvidenceOfWork({ edited: new Set(), messaged: false, refs: new Set(['ACME-4']), commands: [] }, null)).toBe(true)
+  })
+
+  it('keeps the numbers of a prompt in its schedule key, only the clock goes', () => {
+    const key = (request: string) => scheduleKeyFor({ scheduled: true, cronIds: new Set(), requests: [request] })
+    expect(key('Check ticket 12 every hour')).not.toBe(key('Check ticket 99 every hour'))
+    expect(key('Check ticket 12 at 07:08 on 2026-12-08')).toBe(key('Check ticket 12 at 18:30 on 2026-12-09'))
   })
 
   it('skips a schedule listed in skipSchedules, and a run whose only file is the extractor', async () => {

@@ -41,12 +41,12 @@ export type CosKind = (typeof COS_KINDS)[number]
 export const COMPANY_RECORD_KINDS: ReadonlySet<string> = new Set(['org', 'member', 'client', 'lead', 'project', 'subject'])
 
 /**
- * A session joined to one of these (explicitly, by a cairn-os command or
- * through a task) is a company session: Croft keeps a stub, its words stay in
- * Cairn OS. A chantier or the organisation alone does not make one: every
- * coding session of a product joins its chantier.
+ * Company work: a fact about one of these is forwarded to Cairn OS (and
+ * refused here from a key that writes it bare), and a session explicitly about
+ * one is a stub. A chantier (project) is not among them: a chantier is also
+ * code, and every coding session of a product joins its chantier.
  */
-export const STUB_RECORD_KINDS: ReadonlySet<string> = new Set(['member', 'client', 'lead', 'subject'])
+export const COMPANY_WORK_KINDS: ReadonlySet<string> = new Set(['org', 'member', 'client', 'lead', 'subject'])
 
 /** The anchor kind each Cairn OS record kind takes. */
 export const ANCHOR_KIND_OF_COS: Readonly<Partial<Record<CosKind, AnchorKind>>> = {

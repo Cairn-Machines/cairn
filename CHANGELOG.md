@@ -17,7 +17,8 @@ out under **Breaking** with what to do about it.
   writes one anchor per record (the organisation, a member, a client, a lead, a chantier, a
   subject) with its address, its kind and the short ref people type (`alias`: P-12, L-3,
   ORG), never a title or a state: `PUT /api/v1/anchors` (one or up to 200),
-  `POST /api/v1/anchors/merge`, `POST /api/v1/anchors/erase`, `GET /api/v1/anchors?ref_prefix=`.
+  `POST /api/v1/anchors/merge`, `POST /api/v1/anchors/erase`, and `GET /api/v1/anchors?ref_prefix=`
+  for Cairn OS keys and people signed in.
   Only the sync key (runtime `cairn-sync`) writes, merges and erases them, not another Cairn OS
   key; a cos:// anchor of a company record from any other key, or
   with a title, is refused. A short ref resolves wherever a target is read (`cairn about P-12`).
@@ -27,15 +28,18 @@ out under **Breaking** with what to do about it.
   on, `--cos-refs`), `task` (a task about a record, `task_anchors`) and `project` (a project
   bound to a chantier). Never from summary text. Triggers keep the task and project joins,
   including for sessions recorded before a task or a project got its anchor.
-- **Company sessions are stubs.** A session joined to a client, a lead, a member or a subject
-  (explicitly, by a cairn-os command or through a task) keeps its times, agent, task refs and
-  files, and no request, learned, completed or next steps: its words stay in Cairn OS. A
-  re-post never brings them back. Erasing a record deletes the stubs about it alone.
+- **Company work is a stub.** A session whose `about` (`CAIRN_ABOUT`) names a client, a lead, a
+  member, a subject or the organisation, or an OpenClaw scheduled run joined to one, keeps its
+  times, agent, task refs and files, and no request, learned, completed or next steps: its
+  words stay in Cairn OS. A coding session that worked a task about a client or read a record
+  through cairn-os keeps its words and only gets the join. A re-post never brings the words
+  back. Erasing a record deletes the stubs about it alone.
 - **`GET /api/v1/anchors/{address}/about`** and `/memory/about` add the sessions joined to the
   record (count, stubs, newest first), the anchor's label (« chantier P-12 ») and `openIn`, the
   « Ouvrir dans Cairn OS » link (`<origin>/app/ref?uri=…`, from `CAIRN_OS_ORIGIN` or
   `CAIRN_OS_ORIGINS`; none when unset). The server still never calls Cairn OS.
-- **Cairn OS's backfill reads**, for Cairn OS keys only: `GET /api/v1/sessions?platform=…&real=1`
+- **Cairn OS's backfill reads**, for its server keys only (runtime `cairn` or `cairn-sync`, not
+  the hands): `GET /api/v1/sessions?platform=…&real=1`
   (no scheduled run, no stub, nothing Cairn OS wrote; `since`, a `next` cursor) and
   `GET /api/v1/knowledge?company=1` (live entries about a company record, scoped to its anchor
   or filed under a project bound to a client or a lead, each with how and which record).
@@ -43,11 +47,12 @@ out under **Breaking** with what to do about it.
   labelled by kind and short ref, never its title, with its sessions folded into one count;
   Around lists its sessions and tasks and carries « Ouvrir dans Cairn OS ».
 - **The rule, said the same way everywhere.** `cairn learn|remember --about cos://…` naming a
-  company record with no `--project` forwards to the local `cairn-os learn` and says so; with
-  `--project` it stays here as engineering. The briefing (Claude, Codex and OpenClaw), the
+  client, a lead, a member, a subject or the organisation, with no `--project`, `--entity`,
+  `--global` and no project this checkout maps to, forwards to the local `cairn-os learn` and
+  says so; otherwise, and for a chantier, it stays here as engineering. The briefing (Claude, Codex and OpenClaw), the
   learn nudge, the memory-mirror hook, AGENTS.md, the skill and the README carry the rule and
-  the two commands. The server refuses a fact whose only scope is a company record from a key
-  that is not Cairn OS's (409, `company_fact:`).
+  the two commands. The server refuses a fact whose only scope is such a record from a key
+  that is not Cairn OS's (409, `company_fact:`); the dream's maintenance key is not refused.
 
 ### Changed
 
@@ -55,9 +60,11 @@ out under **Breaking** with what to do about it.
   (English or French), schedules listed in `skipSchedules` and runs whose only file is an
   `extractorScripts` entry (both in `~/.cairn/config.json`) are not recorded. A scheduled run
   or a heartbeat (in any language, OpenClaw's heartbeat block, or a `scheduledPrompts` entry)
-  is recorded only with evidence of work: a write here, a file edited, or a message sent;
-  a file only read no longer counts. The runs of one schedule on one day share one row
-  (`--schedule-key`, `sessions.schedule_key` and `schedule_runs`).
+  is recorded only with evidence of work: a write here, a file edited, a message sent, a
+  cairn-os act or a task worked; a file only read no longer counts. Read per turn: a session
+  where a person typed anything is never skipped and never counts as scheduled, whatever
+  heartbeat landed in it. One owner's runs of one schedule on one day share one row
+  (`--schedule-key`, `sessions.schedule_key` and `schedule_runs`); a client cannot name it.
 - **Scheduled runs and stubs stay out of the dream, of search and of the briefing's last
   session.**
 
@@ -67,9 +74,12 @@ out under **Breaking** with what to do about it.
   the deploy, and once Cairn OS's sync has written the anchors, join the sessions already
   recorded: `node scripts/anchors-backfill.mjs --dry-run`, then without `--dry-run`.
 - The noise already recorded is removed by hand: `node scripts/sessions-prune.mjs --dry-run`
-  prints per class (memory extraction, no-op scheduled runs, heartbeats: deleted; other
-  scheduled runs: one row per schedule per day) what it would do; then run it without
-  `--dry-run`. A session a knowledge entry derives from is always kept.
+  reads only and prints per class what it would do (memory extraction, no-op scheduled runs,
+  heartbeats by their schedule name: deleted; other scheduled runs: one row per owner,
+  schedule and day, their summaries joined); then run it without `--dry-run`, in batches of
+  500. It looks only at rows already flagged scheduled or named by a heartbeat or a listed
+  cron id, and never deletes one with task refs, files, a join to a record, or anything that
+  points at it (knowledge by id or external id, links, revisions).
 - Give Cairn OS's server a key whose runtime is `cairn-sync`, the only key that writes anchors,
   and set `CAIRN_OS_ORIGIN` on the server for the « Ouvrir dans Cairn OS » links.
 - On a machine whose scheduler runs memory extraction, list its cron id in

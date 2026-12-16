@@ -1179,7 +1179,7 @@ export const openapiSpec = () => ({
             description:
               'Instead of the index: live entries that touch a company record (about a cos:// record, scoped to its anchor, ' +
               'or filed under a project bound to a client or lead), with how and which records, for Cairn OS\'s memory ' +
-              'backfill. Cairn OS keys only (403 otherwise). Entries Cairn OS wrote are left out.',
+              'backfill. Its server keys only, runtime cairn or cairn-sync (403 otherwise). Entries Cairn OS wrote are left out.',
             schema: { type: 'string', enum: ['1'] },
           },
           { name: 'since', in: 'query', schema: { type: 'string', format: 'date-time' }, description: 'With company: updated since.' },
@@ -1377,7 +1377,7 @@ export const openapiSpec = () => ({
           { name: 'project', in: 'query', schema: { type: 'string' } },
           { name: 'cwd', in: 'query', schema: { type: 'string' } },
           { name: 'platform', in: 'query', schema: { type: 'string', enum: ['claude', 'codex', 'openclaw', 'other'] } },
-          { name: 'real', in: 'query', schema: { type: 'string', enum: ['1'] }, description: 'Real work only (not scheduled, not a stub, not written by Cairn OS): Cairn OS keys only, for its memory backfill.' },
+          { name: 'real', in: 'query', schema: { type: 'string', enum: ['1'] }, description: 'Real work only (not scheduled, not a stub, not written by Cairn OS): Cairn OS\'s server keys only (runtime cairn or cairn-sync), for its memory backfill.' },
           { name: 'since', in: 'query', schema: { type: 'string', format: 'date-time' } },
           { name: 'before', in: 'query', schema: { type: 'string' }, description: 'The `next` cursor of the previous page.' },
           { name: 'limit', in: 'query', schema: { type: 'integer', default: 20, maximum: 100 } },
@@ -1401,8 +1401,9 @@ export const openapiSpec = () => ({
           '`learned`, `completed` and `nextSteps` are replaced with `[redacted <rule>]` ' +
           'rather than refused, and `redactions` lists each by field, rule and line, never ' +
           'the value. `about` (CAIRN_ABOUT) and `cosRefs` (records a cairn-os command acted on) join the session to existing ' +
-          'anchors; one joined to a client, a lead, a member or a subject (also through a task) is kept as a stub, with no prose. ' +
-          'A scheduled run with `scheduleKey` shares one row per schedule per day.',
+          'anchors. One whose `about` names a client, a lead, a member, a subject or the organisation, or an OpenClaw scheduled ' +
+          'run joined to one, is kept as a stub, with no prose; a task or a cairn-os command only joins. A scheduled run with ' +
+          '`scheduleKey` shares one row per owner, schedule and day; an `externalId` starting `schedule:` is refused.',
         requestBody: body(json(sessionUpsert)),
         responses: { '200': okResponse('Recorded.'), '409': errorResponse },
       },

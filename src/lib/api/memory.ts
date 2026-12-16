@@ -7,6 +7,7 @@ import { getKnowledge, mayRescope, peopleOf, updateKnowledge, type AboutTarget, 
 import {
   ANCHOR_ALIAS,
   COMPANY_RECORD_KINDS,
+  COMPANY_WORK_KINDS,
   LINK_RELS,
   PERSONAL_ANCHOR_KINDS,
   cosKindOf,
@@ -217,9 +218,11 @@ export const prepareMemory = async (
   // « Say what it is about; the address picks the store. » A fact about a company record and nothing
   // else is company memory: `cairn learn|remember --about cos://…` forwards it to Cairn OS, and a key
   // that writes it here directly is refused. With a project or an anchor scope it is engineering.
-  if (!existing && memorySourceOf(actor) !== CAIRN_OS_SOURCE && (input.projects ?? []).length === 0 &&
-    (input.entities ?? []).length === 0 && (input.people ?? []).length === 0 && (input.agents ?? []).length === 0) {
-    const record = about.find((t) => COMPANY_RECORD_KINDS.has(cosKindOf(t.uri) ?? ''))
+  // The dream (maintenance key) only re-files what is already here, so it is never refused for it.
+  if (!existing && memorySourceOf(actor) !== CAIRN_OS_SOURCE && actor.agentName !== 'maintenance' &&
+    (input.projects ?? []).length === 0 && (input.entities ?? []).length === 0 &&
+    (input.people ?? []).length === 0 && (input.agents ?? []).length === 0) {
+    const record = about.find((t) => COMPANY_WORK_KINDS.has(cosKindOf(t.uri) ?? ''))
     if (record) {
       throw new MemoryRefusal(
         'conflict',

@@ -441,7 +441,12 @@ export const messagesInCommand = (command) =>
   typeof command === 'string' && MESSAGE_COMMANDS.some((re) => re.test(command))
 
 export const hasEvidenceOfWork = (t, acted) =>
-  Boolean(acted && acted.size > 0) || (t.edited?.size ?? 0) > 0 || Boolean(t.messaged)
+  Boolean(acted && acted.size > 0) ||
+  (t.edited?.size ?? 0) > 0 ||
+  Boolean(t.messaged) ||
+  // A run that acted on company records through cairn-os, or worked a task, did something.
+  cosRefsIn(t.commands).length > 0 ||
+  (t.refs?.size ?? 0) > 0
 
 /**
  * The schedule a scheduled run belongs to: its cron id, else a hash of its
@@ -455,7 +460,7 @@ export const normaliseRequest = (text) =>
     .replace(/\d{4}-\d{2}-\d{2}(?:[t ]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?z?)?/g, ' ')
     .replace(/\d{1,2}[:h]\d{2}(?::\d{2})?\s*(?:[ap]\.?m\.?)?/g, ' ')
     .replace(CLOCK_WORDS, ' ')
-    .replace(/\d+(?:st|nd|rd|th|er|e)?/g, ' ')
+    // Other numbers stay: "check ticket 12" and "check ticket 99" are two schedules.
     .replace(/\s+/g, ' ')
     .trim()
 export const scheduleKeyFor = (t) => {
@@ -465,6 +470,10 @@ export const scheduleKeyFor = (t) => {
   const asked = normaliseRequest(t.requests?.[0] ?? '')
   return asked ? `p-${createHash('sha256').update(asked).digest('hex').slice(0, 16)}` : null
 }
+
+/** What people typed, without the heartbeat prompts a runtime injects into the same session. */
+export const humanPromptsOf = (t, config = EMPTY_CONFIG) =>
+  (t.prompts ?? []).filter((prompt) => !isHeartbeat(prompt, config))
 
 const isExtractorFile = (path, scripts) =>
   scripts.some((script) => path === script || path.endsWith(`/${script}`) || script.endsWith(`/${path}`))
@@ -476,6 +485,8 @@ const isExtractorFile = (path, scripts) =>
  * heartbeat run with no evidence of work.
  */
 export const skipReason = (t, { config = EMPTY_CONFIG, acted = null } = {}) => {
+  // A person spoke: never skipped, whatever else ran in the session.
+  if (humanPromptsOf(t, config).length > 0) return null
   if ([...(t.cronIds ?? [])].some((id) => config.skipSchedules.includes(id))) return 'skip-schedule'
   const files = [...(t.files ?? [])]
   if (config.extractorScripts.length && files.length && files.every((f) => isExtractorFile(f, config.extractorScripts))) {
@@ -1661,7 +1672,11 @@ const record = async (payload, opts = {}) => {
   // Read from the run itself (COS-2417): a heartbeat is a schedule whatever it
   // says, and a scheduled run is a session only with evidence of work.
   const config = readHookConfig()
-  if (!t.heartbeat && isHeartbeat(t.requests[0] ?? '', config)) t.heartbeat = true
+  // Per turn: a heartbeat turn injected into a person's conversation does not make the
+  // conversation a heartbeat, and a session where anyone spoke is never a schedule's.
+  const personSpoke = humanPromptsOf(t, config).length > 0
+  t.heartbeat = !personSpoke && (t.heartbeat || isHeartbeat(t.requests[0] ?? '', config))
+  t.scheduled = !personSpoke && t.scheduled
   const scheduled = t.scheduled || t.heartbeat
   const actedCwd = payload.cwd ?? t.cwd ?? process.cwd()
   const acted = actedFromBreadcrumbs({ startedAt: t.startedAt, endedAt: t.endedAt, cwd: actedCwd, sessionId })
@@ -1728,6 +1743,7 @@ const record = async (payload, opts = {}) => {
   // Every answer the no-op token, and nothing touched: a heartbeat or an idle
   // scheduled check, however its request read (CAIRN-355).
   if (
+    !personSpoke &&
     t.files.size === 0 &&
     t.refs.size === 0 &&
     !evidence &&

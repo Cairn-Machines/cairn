@@ -139,9 +139,10 @@ export const memoryPaths = ({ json, body, okResponse, errorResponse }: OpenapiHe
       summary: 'Anchors under an address prefix (Cairn OS reconcile)',
       description:
         'Every anchor whose ref starts with `ref_prefix` (cos://<ledger>/ at least): address, kind, short ref (`alias`), ' +
-        'bound Croft projects, and counts of joined sessions, memories and tasks. Never a label.',
+        'bound Croft projects, and counts of joined sessions, memories and tasks. Never a label. Cairn OS keys and people ' +
+        'signed in only (403 otherwise); an agent asks about one record with /anchors/{address}/about.',
       parameters: [{ name: 'ref_prefix', in: 'query', required: true, schema: { type: 'string' } }],
-      responses: { '200': okResponse('{ count, results: [{ key, ref, kind, alias, projects, sessions, memories, tasks }] }.'), '400': errorResponse },
+      responses: { '200': okResponse('{ count, results: [{ key, ref, kind, alias, projects, sessions, memories, tasks }] }.'), '400': errorResponse, '403': errorResponse },
     },
     put: {
       summary: 'Upsert anchors of Cairn OS records',
