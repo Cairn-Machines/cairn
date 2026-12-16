@@ -3,6 +3,14 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sy
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import {
+  cosRefsIn,
+  hasEvidenceOfWork,
+  isExtractionPrompt,
+  isHeartbeat,
+  scheduleKeyFor,
+  // @ts-expect-error a plain ESM hook, run by node without a TS loader
+} from '../../hooks/cairn-session-end.mjs'
 
 /**
  * The session-end hook, end to end, against a fake `cairn` and a fake
@@ -413,7 +421,8 @@ describe('the session-end hook', () => {
     it('marks a cron job inside the context block as scheduled', async () => {
       const path = rollout('cccccccc-2222-3333-4444-555555555555', [
         say('user', turn('[cron:9a8d2085-3a0f-44cc-87ec-e987e92d6370 tech-radar] Run the Tech Radar review.')),
-        codex('response_item', { type: 'function_call', arguments: '{"cmd":"edit deploy/radar.md"}' }),
+        // A scheduled run is recorded only with evidence of work (COS-2417): here, an edit.
+        codex('response_item', { type: 'custom_tool_call', name: 'apply_patch', input: '*** Begin Patch\n*** Update File: deploy/radar.md\n@@\n-a\n+b\n*** End Patch' }),
         say('assistant', 'Published two new analyses.'),
       ])
       await run({ transcript_path: path }, { FAKE_MODE: 'fail', CAIRN_PLATFORM: 'openclaw' })
@@ -692,5 +701,201 @@ process.stdin.on('end', () => {
       child.stdin.end()
     })
     expect(JSON.parse(out).summariserBackend).toBe('codex')
+  })
+})
+
+/**
+ * COS-2417: machinery stops reaching Croft as sessions (memory-extraction
+ * crons, heartbeats in any language, NO_REPLY checks that only read), and a
+ * session says what it was about (CAIRN_ABOUT) and which Cairn OS records it
+ * acted on (cairn-os commands, never prose).
+ */
+describe('scheduled runs, heartbeats and Cairn OS anchors (COS-2417)', () => {
+  const EXTRACT_CRON = '0e1a2b3c-0000-4000-8000-00000000e171'
+  const SWEEP_CRON = '0e1a2b3c-0000-4000-8000-00000000c0de'
+  const codex = (type: string, payload: unknown, at = '2026-12-08T07:08:00.000Z') => ({ type, timestamp: at, payload })
+  const say = (role: string, text: string) =>
+    codex('response_item', { type: 'message', role, content: [{ type: role === 'user' ? 'input_text' : 'output_text', text }] })
+  const shell = (cmd: string) => codex('response_item', { type: 'function_call', name: 'exec_command', arguments: JSON.stringify({ cmd }) })
+  const patch = (path: string) =>
+    codex('response_item', { type: 'custom_tool_call', name: 'apply_patch', input: `*** Begin Patch\n*** Update File: ${path}\n@@\n-a\n+b\n*** End Patch` })
+  let n = 0
+  const rollout = (rows: unknown[]) => {
+    n += 1
+    const id = `${String(n).padStart(8, '0')}-2222-3333-4444-555555555555`
+    return transcript(`rollout-2026-12-08T07-08-00-${id}`, [codex('session_meta', { id }), codex('turn_context', { cwd: '/root' }), ...rows])
+  }
+  const OPENCLAW = { FAKE_MODE: 'fail', CAIRN_PLATFORM: 'openclaw', CAIRN_STATE_DIR: '' }
+  const config = (body: unknown) => {
+    mkdirSync(join(dir, '.cairn'), { recursive: true })
+    writeFileSync(join(dir, '.cairn', 'config.json'), JSON.stringify(body))
+  }
+  const dryRun = (path: string, env: Record<string, string> = {}) =>
+    new Promise<Record<string, unknown>>((done) => {
+      const child = spawn('node', [HOOK, '--dry-run', path], {
+        env: { PATH: process.env.PATH ?? '', HOME: dir, OUT: dir, CAIRN_CLI: join(dir, 'cairn'), ...env } as unknown as NodeJS.ProcessEnv,
+        stdio: ['pipe', 'pipe', 'ignore'],
+      })
+      let text = ''
+      child.stdout.on('data', (d) => { text += d })
+      child.on('close', () => done(JSON.parse(text)))
+      child.stdin.end()
+    })
+
+  it('reads extraction prompts in any wording, English and French', () => {
+    for (const prompt of [
+      `[cron:${EXTRACT_CRON} memory-auto-extract] Run the memory extraction routine.`,
+      'Summarise this session transcript for the memory.',
+      'Summarize the following session transcript in five lines.',
+      'Write one engineering memory entry about this run.',
+      'Extract durable facts from recent conversations and append them.',
+      'Résume la transcription de cette session.',
+      'Extrais les souvenirs des conversations récentes.',
+      'Écris une entrée de mémoire pour cette session.',
+    ]) expect(isExtractionPrompt(prompt), prompt).toBe(true)
+    for (const prompt of ['Fix the login redirect', 'Summarise PR 12 for the changelog', 'Run the Tech Radar review.']) {
+      expect(isExtractionPrompt(prompt), prompt).toBe(false)
+    }
+  })
+
+  it('reads heartbeats in English and French, anchored, plus configured prompts', () => {
+    expect(isHeartbeat('Battement horaire : vérifie la boîte et les tâches.')).toBe(true)
+    expect(isHeartbeat('Vérification horaire des relances')).toBe(true)
+    expect(isHeartbeat('Follow the heartbeat monitor scratch context when provided.')).toBe(true)
+    expect(isHeartbeat('Read HEARTBEAT.md if it exists. Follow it strictly.')).toBe(true)
+    expect(isHeartbeat('Fix the heartbeat lease in claim.ts')).toBe(false)
+    expect(isHeartbeat('Point du soir : relances')).toBe(false)
+    expect(isHeartbeat('Point du soir : relances', { skipSchedules: [], extractorScripts: [], scheduledPrompts: ['Point du soir'] })).toBe(true)
+    expect(isHeartbeat('Ronde 18h', { skipSchedules: [], extractorScripts: [], scheduledPrompts: ['^ronde \\d+h'] })).toBe(true)
+  })
+
+  it('takes cos refs from cairn-os commands only, never a quoted claim or another command', () => {
+    expect(cosRefsIn([
+      'cairn-os show L-3 --json',
+      'cairn-os chantier P-12 | jq .title',
+      'echo P-9 done; cairn note ACME-1 C-4',
+      'cairn-os learn "P-7 is slow on Mondays" --about cos://acme/client/c1',
+    ])).toEqual(['L-3', 'P-12', 'cos://acme/client/c1'])
+  })
+
+  it('gives every run of one schedule the same key: the cron id, else a hash of the prompt without its clock', () => {
+    const cron = { scheduled: true, cronIds: new Set([SWEEP_CRON]), requests: ['x'] }
+    expect(scheduleKeyFor(cron)).toBe(SWEEP_CRON)
+    const at = (when: string) => scheduleKeyFor({ scheduled: false, heartbeat: true, cronIds: new Set(), requests: [`Battement horaire ${when} : vérifie la boîte`] })
+    expect(at('2026-12-08 07:08')).toMatch(/^p-[0-9a-f]{16}$/)
+    expect(at('2026-12-08 07:08')).toBe(at('2026-12-09 18:30'))
+    expect(scheduleKeyFor({ scheduled: false, cronIds: new Set(), requests: ['Fix it'] })).toBeNull()
+    expect(hasEvidenceOfWork({ edited: new Set(), messaged: false }, new Set(['ACME-1']))).toBe(true)
+    expect(hasEvidenceOfWork({ edited: new Set(), messaged: false }, null)).toBe(false)
+  })
+
+  it('records no memory-extraction run, though it edits its memory file', async () => {
+    for (const request of [
+      `[cron:${EXTRACT_CRON} memory-auto-extract] Run the memory extraction routine.`,
+      '[cron:11112222-3333-4444-5555-666677778888 recap] Résume la transcription de la dernière session en une entrée.',
+    ]) {
+      await run({ transcript_path: rollout([say('user', request), patch('memory/2026-12-08.md'), say('assistant', 'Appended two facts.')]) }, OPENCLAW)
+    }
+    expect(lines('cli.jsonl')).toEqual([])
+  })
+
+  it('skips a NO_REPLY scheduled run that only read files', async () => {
+    const path = rollout([
+      say('user', `[cron:${SWEEP_CRON} company-session-prep] Prep mode: sweep what is new.`),
+      shell('cat memory/company-session/state.json docs/notes.md'),
+      say('assistant', 'Nothing new since the cursors; only answered NO_REPLY.'),
+    ])
+    await run({ transcript_path: path }, OPENCLAW)
+    expect(lines('cli.jsonl')).toEqual([])
+    expect(await dryRun(path, OPENCLAW)).toMatchObject({ scheduled: true, evidence: false, skip: 'no-work' })
+  })
+
+  it('keeps a scheduled run that edited a file, with its schedule key, and two runs share it', async () => {
+    const sweep = () => rollout([
+      say('user', `[cron:${SWEEP_CRON} company-session-prep] Prep mode: sweep what is new.`),
+      shell('cat memory/company-session/state.json'),
+      patch('memory/company-session/state.json'),
+    ])
+    await run({ transcript_path: sweep() }, OPENCLAW)
+    await run({ transcript_path: sweep() }, OPENCLAW)
+    const posted = lines('cli.jsonl')
+    expect(posted).toHaveLength(2)
+    for (const args of posted) {
+      expect(args).toContain('--scheduled')
+      expect(argValue(args, '--schedule-key')).toBe(SWEEP_CRON)
+    }
+  })
+
+  it('counts a Croft write in the acted log, or a message sent, as work', async () => {
+    mkdirSync(join(dir, '.cairn'), { recursive: true })
+    writeFileSync(join(dir, '.cairn', 'acted.jsonl'), `${JSON.stringify({ t: '2026-12-08T07:08:30.000Z', ref: 'ACME-7', verb: 'note', cwd: '/root' })}\n`)
+    await run({ transcript_path: rollout([say('user', '[cron:aaaabbbb-3333-4444-5555-666677778888 triage] Triage the queue.'), shell('cairn note ACME-7 "triaged"')]) }, OPENCLAW)
+    rmSync(join(dir, '.cairn', 'acted.jsonl'))
+    await run({
+      transcript_path: rollout([
+        say('user', '[cron:ccccdddd-3333-4444-5555-666677778888 digest] Send the morning digest.'),
+        codex('response_item', { type: 'function_call', name: 'message', arguments: JSON.stringify({ action: 'send', to: 'channel:1', message: 'Digest' }) }),
+      ]),
+    }, OPENCLAW)
+    expect(lines('cli.jsonl').map((args) => argValue(args, '--schedule-key'))).toEqual([
+      'aaaabbbb-3333-4444-5555-666677778888',
+      'ccccdddd-3333-4444-5555-666677778888',
+    ])
+  })
+
+  it('marks a French heartbeat scheduled, keeps it only with evidence of work', async () => {
+    const idle = rollout([say('user', 'Battement horaire : vérifie la boîte et les tâches.'), shell('cat HEARTBEAT.md'), say('assistant', 'Rien à signaler.')])
+    await run({ transcript_path: idle }, OPENCLAW)
+    expect(lines('cli.jsonl')).toEqual([])
+    expect(await dryRun(idle, OPENCLAW)).toMatchObject({ scheduled: true, heartbeat: true, skip: 'heartbeat' })
+
+    await run({ transcript_path: rollout([say('user', 'Battement horaire : vérifie la boîte et les tâches.'), patch('notes/relances.md')]) }, OPENCLAW)
+    const [args] = lines('cli.jsonl')
+    expect(args).toContain('--scheduled')
+    expect(argValue(args, '--schedule-key')).toMatch(/^p-[0-9a-f]{16}$/)
+  })
+
+  it('skips a schedule listed in skipSchedules, and a run whose only file is the extractor', async () => {
+    config({ skipSchedules: [SWEEP_CRON.toUpperCase()], extractorScripts: ['scripts/extract-memory.py'] })
+    await run({ transcript_path: rollout([say('user', `[cron:${SWEEP_CRON} company-session-prep] Prep.`), patch('state.json')]) }, OPENCLAW)
+    const path = rollout([say('user', '[cron:eeeeffff-3333-4444-5555-666677778888 nightly] Nightly run.'), shell('python3 scripts/extract-memory.py')])
+    await run({ transcript_path: path }, OPENCLAW)
+    expect(lines('cli.jsonl')).toEqual([])
+    expect((await dryRun(path, OPENCLAW)).skip).toBe('extractor')
+  })
+
+  it('sends CAIRN_ABOUT and the cairn-os refs the session ran, never one from its summary', async () => {
+    const code = [
+      "await $`cairn-os show L-3 --json`.text()",
+      "await $`cairn-os chantier P-12`",
+    ].join('\n')
+    const path = transcript('99999999-2222-3333-4444-555555555555', [
+      user('Prepare the relance for this lead'),
+      assistant([{ type: 'tool_use', name: 'REPL', input: { code } }]),
+      assistant([{ type: 'text', text: 'Also looked at P-9 in passing.' }]),
+      edit('/work/demo/notes.md'),
+    ])
+    const env = { CAIRN_ABOUT: 'cos://acme/lead/l3, cos://acme/org/acme', CAIRN_STATE_DIR: '' }
+    await run({ transcript_path: path, session_id: '99999999-2222-3333-4444-555555555555', cwd: '/work/demo' }, env)
+    const [args] = lines('cli.jsonl')
+    expect(argValue(args, '--about')).toBe('cos://acme/lead/l3,cos://acme/org/acme')
+    expect(argValue(args, '--cos-refs')).toBe('L-3,P-12')
+    expect(args).not.toContain('--stub')
+    expect(args).not.toContain('--schedule-key')
+    expect(await dryRun(path, env)).toMatchObject({
+      about: ['cos://acme/lead/l3', 'cos://acme/org/acme'], cosRefs: ['L-3', 'P-12'], scheduled: false, scheduleKey: null, skip: null,
+    })
+  })
+
+  it('passes --stub only on CAIRN_STUB=1, and posts again without the new flags for an older CLI', async () => {
+    fake('cairn', `const a = process.argv.slice(2); require('fs').appendFileSync(process.env.OUT + '/cli.jsonl', JSON.stringify(a) + '\\n'); process.exit(a.includes('--about') ? 2 : 0)`)
+    const path = transcript('old-cli', [user('Prepare the relance for this lead'), edit('/work/demo/notes.md')])
+    await run({ transcript_path: path, session_id: 'old-cli', cwd: '/work/demo' }, { CAIRN_ABOUT: 'cos://acme/client/c1', CAIRN_STUB: '1' })
+    const [first, second] = lines('cli.jsonl')
+    expect(first).toContain('--stub')
+    expect(argValue(first, '--about')).toBe('cos://acme/client/c1')
+    expect(second).not.toContain('--about')
+    expect(second).not.toContain('--stub')
+    expect(argValue(second, '--id')).toBe('old-cli')
   })
 })
