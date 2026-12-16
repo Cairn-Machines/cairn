@@ -16,6 +16,24 @@ out under **Breaking** with what to do about it.
   many wait, check and reject the duplicates of what you can verify (`cairn learn`, `cairn memory
   reject`), and tell your human about the rest with `<url>/knowledge/proposals`. Nothing when none
   wait; a refusal, an older server or a timeout prints nothing more.
+- **More of what is written becomes a link, each with its rule** (CAIRN-463). `knowledge_links`
+  gains a `rule`: `wiki` (`[[slug]]` in a title or body), `wiki-guess` (a near miss read as the
+  one entry it can only mean), `task-ref` (a task ref, retired keys too), `subject-ref`
+  (`LAB-n`), `anchor-uri` (an anchor's URI written in the text) and `note-mention` (an entry's
+  slug written in a task's note or comment). A task title naming another task is a task mention
+  (`source: title`). Migration 100 installs the rules, 101 runs the backfill once;
+  `node scripts/links-backfill.mjs [--dry-run]` reruns it and prints before and after per source.
+- **The dream walks the backlog.** It is offered every entry joined to no other entry, newest
+  first then a stable daily order, up to 80 a night, and asked for links across projects too.
+- **Vitals: « Is the memory joined up ».** Entries joined to nothing, entries joined to no other
+  entry, references to nothing, and the links written in the window per source.
+- **The knowledge map draws every join** (CAIRN-463). Beside `[[slug]]` references it draws every
+  link the reader may see, with its kind (between entries, by the dream, to an anchor, to a task,
+  task to task), and the tasks, subjects and sessions that join entries as small nodes. The map is
+  laid out by project on the server, each project a named region sized by its entries, Global its
+  own; names never overlap and stay clear of the controls at 1440 and 390. Only an entry joined to
+  nothing at all sits on the ring around it, and `cairn gaps` counts the same. The map comes from
+  `GET /api/v1/knowledge/map` (packed, kept until the corpus changes, capped at 12000 nodes).
 
 ## [0.27.0] — 2026-12-15
 

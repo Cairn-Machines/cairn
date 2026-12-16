@@ -21,6 +21,7 @@ import { hoverAnnouncement, hoverCardFor, placeCard } from '@/lib/graph-hover'
 import type { KnowledgeGraph } from '@/lib/api/knowledge-graph'
 import type { Grouping } from './graph-scene'
 import type { Arrange } from '@/lib/graph-3d'
+import type { LinkKind } from '@/lib/link-sources'
 
 /**
  * The map, and the choice of how to draw it.
@@ -54,6 +55,18 @@ const CHROME = 'border-border bg-surface raised border'
 // and type are the product's.
 const SEGMENT = 'rounded-full'
 
+
+/**
+ * The kinds of link, as the legend names them (CAIRN-463): grouped the way a
+ * reader tells them apart on the map, brightest first.
+ */
+const LEGEND_KINDS: { kinds: LinkKind[]; label: string; colour: string; opacity: number }[] = [
+  { kinds: ['reference', 'link', 'guess'], label: 'between entries', colour: 'var(--fg-muted)', opacity: 0.95 },
+  { kinds: ['dream'], label: 'by the dream', colour: '#a78bfa', opacity: 0.95 },
+  { kinds: ['anchor'], label: 'to a client or system', colour: '#f5b14a', opacity: 0.95 },
+  { kinds: ['learned', 'mention'], label: 'to a task', colour: 'var(--fg-subtle)', opacity: 0.7 },
+  { kinds: ['work'], label: 'task to task', colour: 'var(--fg-subtle)', opacity: 0.4 },
+]
 
 type Mode = 'scene' | 'flat'
 
@@ -146,7 +159,9 @@ const SERVER_STATE: { able: boolean; mode: Mode } = { able: false, mode: 'flat' 
  */
 export const useStableGraph = (graph: Props['graph']) => {
   // Once per refresh, not once per hover: the prop only changes on a poll.
-  const key = useMemo(() => JSON.stringify(graph), [graph])
+  // By version when the server names one: the graph is a megabyte, and the
+  // version says the same thing in a few characters (CAIRN-463).
+  const key = useMemo(() => graph.version ?? JSON.stringify(graph), [graph])
   const [kept, setKept] = useState({ key, graph })
   if (kept.key !== key) setKept({ key, graph })
   return kept.key === key ? kept.graph : graph
@@ -199,6 +214,9 @@ export const GraphView = ({ graph: incoming }: Props) => {
   }, [])
 
   const at = useMemo(() => new Map(graph.nodes.map((n) => [n.slug, n])), [graph.nodes])
+  const joints = useMemo(() => new Map((graph.junctions ?? []).map((j) => [j.key, j])), [graph.junctions])
+  /** The kinds of link actually on this map, for the legend: a swatch for something absent is noise. */
+  const kindsDrawn = useMemo(() => new Set(graph.edges.map((e) => e.kind ?? 'reference')), [graph.edges])
 
   const titles = useMemo(
     () => new Map(graph.entities.map((e) => [e.key, e.title])),
@@ -230,8 +248,8 @@ export const GraphView = ({ graph: incoming }: Props) => {
     return () => window.removeEventListener('keydown', onKey)
   }, [])
   const card = useMemo(
-    () => hoverCardFor(focused, at, graph.missing, titles),
-    [focused, at, graph.missing, titles],
+    () => hoverCardFor(focused, at, graph.missing, titles, joints),
+    [focused, at, graph.missing, titles, joints],
   )
 
   /**
@@ -579,7 +597,9 @@ export const GraphView = ({ graph: incoming }: Props) => {
         </div>
         {able ? (
           <>
-          {mode === 'scene' ? (
+          {/* A server layout is clustered by project already (CAIRN-463); the
+              choice exists only for a graph the browser lays out itself. */}
+          {mode === 'scene' && !graph.hubs ? (
             <div
               role="group"
               aria-label="How the spatial map is arranged"
@@ -644,14 +664,34 @@ export const GraphView = ({ graph: incoming }: Props) => {
           thing asked after ten minutes of looking at this. Every mark on the
           map means something and none of it was stated where it was being
           read. */}
-      <dl className={cn(CHROME, 'text-fg-subtle pointer-events-none absolute bottom-2 left-2 hidden space-y-1 rounded-lg px-2.5 py-2 text-meta sm:block')}>
+      <dl className={cn(CHROME, 'text-fg-subtle pointer-events-none absolute bottom-2 left-2 hidden max-w-[27rem] space-y-1 rounded-lg px-2.5 py-2 text-meta sm:block')}>
         <div className="flex items-center gap-2">
           <svg width="26" height="10" aria-hidden className="shrink-0">
             <circle cx="5" cy="5" r="2" fill="var(--fg-muted)" />
             <circle cx="18" cy="5" r="4.5" fill="var(--fg-muted)" />
           </svg>
-          <dd>bigger — more links to other entries</dd>
+          <dd>
+            {graph.junctions && graph.junctions.length > 0
+              ? 'an entry, bigger with more links · the small ones are the tasks and subjects joining them'
+              : 'bigger — more links to other entries'}
+          </dd>
         </div>
+        {/* The kinds of link, on one line: a swatch and a word each (CAIRN-463). */}
+        {kindsDrawn.size > 1 ? (
+          <div className="flex items-start gap-2">
+            <span aria-hidden className="w-[26px] shrink-0" />
+            <dd className="flex flex-wrap gap-x-3 gap-y-0.5">
+              {LEGEND_KINDS.filter((row) => row.kinds.some((k) => kindsDrawn.has(k))).map((row) => (
+                <span key={row.label} className="inline-flex items-center gap-1">
+                  <svg width="14" height="8" aria-hidden className="shrink-0">
+                    <path d="M1 6 Q7 0 13 6" fill="none" stroke={row.colour} strokeWidth="1.6" opacity={row.opacity} />
+                  </svg>
+                  {row.label}
+                </span>
+              ))}
+            </dd>
+          </div>
+        ) : null}
         <div className="flex items-center gap-2">
           <svg width="26" height="10" aria-hidden className="shrink-0">
             <circle cx="6" cy="5" r="3.5" fill="var(--accent)" />
@@ -684,8 +724,8 @@ export const GraphView = ({ graph: incoming }: Props) => {
             <circle cx="20" cy="5" r="1.6" fill="var(--fg-subtle)" opacity="0.6" />
           </svg>
           <dd>
-            {mode === 'scene' && able
-              ? 'the shell around it — joined to nothing'
+            {(mode === 'scene' && able) || graph.hubs
+              ? 'the ring around it — joined to nothing'
               : 'the band at the foot — joined to nothing'}
           </dd>
         </div>

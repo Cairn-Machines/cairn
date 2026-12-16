@@ -492,7 +492,6 @@ const VitalsPage = async ({
                   <Row
                     label="joined to no other entry"
                     value={String(linking.noEntry)}
-                    hint="what the dream works through"
                   />
                   <Row
                     label="references to nothing"

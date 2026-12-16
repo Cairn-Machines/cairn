@@ -12,7 +12,7 @@ import { MemoryRefusal } from '@/lib/api/memory'
 import { filterKinds } from '@/lib/memory-graph-layout'
 import { MEMORY_KINDS } from '@/schemas/memory'
 import { Button, Checkbox, Input, Select } from '@/components/ui/control'
-import { GraphView } from './graph-view'
+import { GraphLoader } from './graph-loader'
 import { AroundView } from './around-view'
 
 export const dynamic = 'force-dynamic'
@@ -119,9 +119,20 @@ const KnowledgeGraphPage = async ({
   const graph = await knowledgeGraph()
   const { stats } = graph
 
+  const kinds = stats.kinds ?? {}
+  const betweenEntries = (kinds.reference ?? 0) + (kinds.guess ?? 0) + (kinds.link ?? 0) + (kinds.dream ?? 0)
+  const junctions = graph.junctions?.length ?? 0
   const figures: [string, string, string][] = [
-    [`${stats.entries}`, 'entries', `${stats.withReferences} reference another`],
-    [`${graph.edges.length}`, 'links', `${stats.resolved} references resolve`],
+    [
+      `${stats.entries}`,
+      'entries',
+      stats.truncated
+        ? `the ${stats.shown} most recent are drawn`
+        : junctions > 0
+          ? `${junctions} tasks and others join them`
+          : `${stats.withReferences} reference another`,
+    ],
+    [`${graph.edges.length}`, 'links', `${betweenEntries} between entries, the rest through work`],
     [
       `${stats.islands}`,
       stats.islands === 1 ? 'island' : 'islands',
@@ -190,7 +201,7 @@ const KnowledgeGraphPage = async ({
       </dl>
 
       <div className="border-border/70 min-h-0 flex-1 border-t">
-        <GraphView graph={graph} />
+        <GraphLoader version={graph.version ?? ''} entries={stats.shown ?? stats.entries} />
       </div>
     </div>
   )

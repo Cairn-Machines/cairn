@@ -1,4 +1,5 @@
-import type { GraphNode, MissingNode } from '@/lib/api/knowledge-graph'
+import type { GraphJunction, GraphNode, MissingNode } from '@/lib/api/knowledge-graph'
+import { junctionProject, junctionTitle } from '@/lib/knowledge-map'
 
 /**
  * What the map's hover card says, and where it goes (CAIRN-349).
@@ -20,6 +21,14 @@ export type HoverCard =
     }
   | { kind: 'missing'; slug: string; detail: string }
 
+const JUNCTION_NOUN: Record<GraphJunction['type'], string> = {
+  task: 'task',
+  subject: 'subject',
+  anchor: 'anchor',
+  session: 'session',
+  uri: 'address',
+}
+
 /**
  * The card for whatever is focused, or null when nothing is.
  *
@@ -31,8 +40,17 @@ export const hoverCardFor = (
   nodes: ReadonlyMap<string, GraphNode>,
   missing: readonly MissingNode[],
   entityTitles: ReadonlyMap<string, string> = new Map(),
+  junctions: ReadonlyMap<string, GraphJunction> = new Map(),
 ): HoverCard | null => {
   if (!slug) return null
+  const joint = junctions.get(slug)
+  if (joint) {
+    // A task, a subject, an anchor: what it is, how many it joins, where it lives (CAIRN-463).
+    const meta = [JUNCTION_NOUN[joint.type], `joins ${joint.degree}`]
+    const project = junctionProject(joint)
+    if (project) meta.push(project)
+    return { kind: 'entry', title: junctionTitle(joint), meta: meta.join(' · '), excerpt: null }
+  }
   const node = nodes.get(slug)
   if (node) {
     const links =
