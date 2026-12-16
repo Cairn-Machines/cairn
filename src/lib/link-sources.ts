@@ -22,7 +22,10 @@ export const KIND_LABEL: Record<LinkKind, string> = {
 }
 
 export type LinkSource = {
-  /** `knowledge_links.rule` (or its origin when it has no rule), or `task:<source>` for a task_mentions row. */
+  /**
+   * `knowledge_links.rule` (or its origin when it has no rule), `task:<source>` for a task_mentions row,
+   * or the rule of a task_links, task_deps, tasks.parent_rule or session_mentions row.
+   */
   id: string
   kind: LinkKind
   label: string
@@ -46,6 +49,12 @@ export const LINK_SOURCES: readonly LinkSource[] = [
   { id: 'task:note', kind: 'work', label: "task named in a task's note", by: 'text' },
   { id: 'task:comment', kind: 'work', label: "task named in a task's comment", by: 'text' },
   { id: 'task:title', kind: 'work', label: "task named in a task's title", by: 'text' },
+  // 102: tasks joined the way their own text says (CAIRN-463, round 2).
+  { id: 'task:checkpoint', kind: 'work', label: "task named in a task's checkpoint", by: 'text' },
+  { id: 'parent-phrase', kind: 'work', label: '"part of / child of / follow-up to" read as the parent', by: 'text' },
+  { id: 'follows-phrase', kind: 'work', label: '"follow-up to" a task other than the parent', by: 'text' },
+  { id: 'blocked-phrase', kind: 'work', label: '"blocked by / depends on" read as a dependency', by: 'text' },
+  { id: 'session-text-ref', kind: 'work', label: "task named in a session's request or summary", by: 'text' },
 ]
 
 const BY_ID = new Map(LINK_SOURCES.map((s) => [s.id, s]))

@@ -1,5 +1,5 @@
 import Link from 'next/link'
-import { layoutAround, type AroundEdge, type AroundNode } from '@/lib/memory-graph-layout'
+import { edgeWidth, layoutAround, type AroundEdge, type AroundNode } from '@/lib/memory-graph-layout'
 
 /**
  * One thing's neighbourhood, drawn on the server from a pure layout: rings by
@@ -47,6 +47,7 @@ export const AroundView = ({
   const { placed, extent } = layoutAround(centre, nodes, edges)
   const at = new Map(placed.map((p) => [p.id, p]))
   const types = [...new Set(placed.map((p) => p.type))].sort()
+  const mentions = edges.some((e) => e.rel === 'mentions')
   return (
     <div className="flex h-full min-h-0 flex-col">
       <ul className="flex shrink-0 flex-wrap gap-x-3 gap-y-1 px-3 py-2 text-meta md:px-4" aria-label="Node types">
@@ -56,6 +57,14 @@ export const AroundView = ({
             {type}
           </li>
         ))}
+        {mentions ? (
+          <li className="text-fg-muted flex items-center gap-1.5">
+            <svg width="18" height="6" aria-hidden>
+              <line x1="0" y1="3" x2="18" y2="3" stroke="var(--border-strong, var(--border))" strokeWidth={1.6} strokeDasharray="2 3" />
+            </svg>
+            names it, heavier the more often
+          </li>
+        ) : null}
       </ul>
       <svg
         role="img"
@@ -70,9 +79,9 @@ export const AroundView = ({
           if (!a || !b) return null
           return (
             <g key={`${e.from}|${e.rel}|${e.to}`}>
-              <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="var(--border-strong, var(--border))" strokeWidth={1.2}
-                strokeDasharray={e.rel === 'contradicts' ? '4 3' : undefined} />
-              <title>{e.rel}</title>
+              <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="var(--border-strong, var(--border))" strokeWidth={edgeWidth(e)}
+                strokeDasharray={e.rel === 'contradicts' ? '4 3' : e.rel === 'mentions' ? '2 3' : undefined} />
+              <title>{e.weight ? `${e.rel} ×${e.weight}` : e.rel}</title>
             </g>
           )
         })}

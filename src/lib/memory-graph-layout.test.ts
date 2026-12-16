@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { filterKinds, layoutAround, ringsFrom, RING_STEP } from './memory-graph-layout'
+import { edgeWidth, filterKinds, layoutAround, ringsFrom, RING_STEP } from './memory-graph-layout'
 
 const nodes = [
   { id: 'k:centre', type: 'memory', label: 'Centre', kind: 'fact' },
@@ -44,5 +44,14 @@ describe('the neighbourhood layout', () => {
     const { nodes: kept, edges: links } = filterKinds(nodes, edges, ['preference'], 'k:centre')
     expect(kept.map((n) => n.id)).toEqual(['k:centre', 'k:pref', 't:CAI-1', 'a:acme', 'u:gh://o/r/issue/1'])
     expect(links.some((e) => e.to === 'k:far')).toBe(false)
+  })
+})
+
+describe('how heavy a join is drawn (CAIRN-463)', () => {
+  it('draws structure heavier than a mention, and a mention heavier the more it is made, up to a cap', () => {
+    expect(edgeWidth({ rel: 'child_of' })).toBeGreaterThan(edgeWidth({ rel: 'mentions' }))
+    expect(edgeWidth({ rel: 'mentions', weight: 4 })).toBeGreaterThan(edgeWidth({ rel: 'mentions', weight: 1 }))
+    expect(edgeWidth({ rel: 'mentions', weight: 400 })).toBe(edgeWidth({ rel: 'mentions', weight: 15 }))
+    expect(edgeWidth({ rel: 'mentions', weight: 400 })).toBeLessThanOrEqual(2.8)
   })
 })

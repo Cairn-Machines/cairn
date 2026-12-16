@@ -68,6 +68,8 @@ vi.mock('@/lib/api/linking-health', () => ({
     guessed: 1,
     written: [{ id: 'task-ref', label: 'task named in an entry', count: 14 }],
     perDay: 14,
+    tasks: 400,
+    tasksLoose: 12,
   }),
 }))
 
@@ -138,5 +140,7 @@ describe('the vitals linking panel (CAIRN-463)', () => {
     expect(html).toContain('read as their nearest name')
     expect(html).toContain('task named in an entry')
     expect(html).toContain('14 a day')
+    expect(html).toContain('tasks joined to nothing')
+    expect(html).toContain('12 of 400')
   })
 })

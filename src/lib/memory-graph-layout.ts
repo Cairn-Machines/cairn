@@ -8,7 +8,17 @@
  */
 
 export type AroundNode = { id: string; type: string; label: string; kind?: string | null }
-export type AroundEdge = { from: string; to: string; rel: string }
+export type AroundEdge = { from: string; to: string; rel: string; weight?: number }
+
+/**
+ * How heavy a join is drawn: a parent, a dependency or a follow-up is
+ * structure; a mention is lighter, and heavier the more often it is made
+ * (CAIRN-463). Capped, so one chatty pair cannot dominate the picture.
+ */
+export const edgeWidth = (e: Pick<AroundEdge, 'rel' | 'weight'>) =>
+  e.rel === 'mentions' || e.rel === 'worked_on'
+    ? Math.round((0.8 + 0.5 * Math.log2(1 + Math.min(e.weight ?? 1, 15))) * 100) / 100
+    : 1.6
 export type Placed = AroundNode & { x: number; y: number; ring: number }
 
 export const RING_STEP = 150

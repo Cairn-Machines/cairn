@@ -22,10 +22,20 @@ export type LinkingHealth = {
   guessed: number
   written: { id: string; label: string; count: number }[]
   perDay: number
+  /** Tasks, and of them those joined to nothing: no parent, child, dependency, follow-up, entry, session or mention from a non-hub task. */
+  tasks: number
+  tasksLoose: number
 }
 
+/**
+ * A task whose text names more than this many tasks is a hub (a supervisor
+ * log, a sweep): its mentions join nothing. The Around view and the map use
+ * the same number.
+ */
+export const MENTION_HUB = 30
+
 export const readLinkingHealth = async (hours: number): Promise<LinkingHealth> => {
-  const [shape, dangling, written] = await Promise.all([
+  const [shape, dangling, written, tasks] = await Promise.all([
     pool().query<{ entries: number; loose: number; no_entry: number; guessed: number }>(
       `with live as (
          select k.id, k.source_task_id, k.source_session_id from knowledge k
@@ -59,8 +69,36 @@ export const readLinkingHealth = async (hours: number): Promise<LinkingHealth> =
         where created_at > now() - make_interval(hours => $1) group by 1
        union all
        select 'task:' || source, count(*)::int from task_mentions
+        where created_at > now() - make_interval(hours => $1) group by 1
+       union all
+       select rule, count(*)::int from task_links
+        where created_at > now() - make_interval(hours => $1) group by 1
+       union all
+       select rule, count(*)::int from task_deps
+        where rule is not null and created_at > now() - make_interval(hours => $1) group by 1
+       union all
+       select rule, count(*)::int from session_mentions
         where created_at > now() - make_interval(hours => $1) group by 1`,
       [hours],
+    ),
+    pool().query<{ tasks: number; loose: number }>(
+      `with hubs as (
+         select source_task_id from task_mentions group by 1 having count(distinct target_task_id) > $1
+       ),
+       joined as (
+         select id from tasks where parent_id is not null
+         union select parent_id from tasks where parent_id is not null
+         union select blocked_id from task_deps union select blocking_id from task_deps
+         union select task_id from task_links union select target_task_id from task_links
+         union select target_task_id from knowledge_links where target_task_id is not null
+         union select source_task_id from knowledge where source_task_id is not null
+         union select source_task_id from task_mentions where source_task_id not in (select source_task_id from hubs)
+         union select target_task_id from task_mentions where source_task_id not in (select source_task_id from hubs)
+         union select task_id from session_mentions
+       )
+       select count(*)::int as tasks, count(*) filter (where t.id not in (select id from joined))::int as loose
+         from tasks t`,
+      [MENTION_HUB],
     ),
   ])
   const row = shape.rows[0] ?? { entries: 0, loose: 0, no_entry: 0, guessed: 0 }
@@ -76,5 +114,7 @@ export const readLinkingHealth = async (hours: number): Promise<LinkingHealth> =
     guessed: row.guessed,
     written: counts,
     perDay: Math.round((total / Math.max(1, hours / 24)) * 10) / 10,
+    tasks: tasks.rows[0]?.tasks ?? 0,
+    tasksLoose: tasks.rows[0]?.loose ?? 0,
   }
 }

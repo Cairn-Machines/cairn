@@ -498,6 +498,11 @@ const VitalsPage = async ({
                     value={String(linking.dangling)}
                     hint={linking.guessed > 0 ? `(${linking.guessed} read as their nearest name)` : undefined}
                   />
+                  <Row
+                    label="tasks joined to nothing"
+                    value={`${linking.tasksLoose} of ${linking.tasks}`}
+                    hint={linking.tasks > 0 ? `(${Math.round((linking.tasksLoose / linking.tasks) * 100)}%)` : undefined}
+                  />
                   <Row label="links written" value={String(linking.written.reduce((t, w) => t + w.count, 0))} hint={`(${linking.perDay} a day)`} />
                   {linking.written.map((w) => (
                     <Row key={w.id} label={w.label} value={String(w.count)} />

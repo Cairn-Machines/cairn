@@ -5,6 +5,7 @@ import { assembleMap, type MapEntry } from '@/lib/knowledge-map'
 import { islandsOver, unionGraph, type Junction, type JunctionType, type LinkKind, type UnionLink } from '@/lib/knowledge-union'
 import { stalenessFor, type AgeableEntry } from '@/lib/api/staleness'
 import { recallCounts } from '@/lib/api/knowledge-use'
+import { MENTION_HUB } from '@/lib/api/linking-health'
 
 /**
  * The knowledge corpus as a map, including the parts of it joined to nothing.
@@ -936,15 +937,23 @@ const readJoins = async (): Promise<Joins> => {
         where t.id in (select id from d)`,
     ),
     pool().query<{ a: string; b: string }>(
-      `with d as materialized (${DRAWN_TASKS})
+      `with d as materialized (${DRAWN_TASKS}),
+       hubs as materialized (
+         select source_task_id as id from task_mentions group by 1 having count(distinct target_task_id) > $1
+       )
        select m.source_task_id as a, m.target_task_id as b from task_mentions m
          join d x on x.id = m.source_task_id join d y on y.id = m.target_task_id
+        where m.source_task_id not in (select id from hubs)
+       union
+       select l.task_id, l.target_task_id from task_links l
+         join d x on x.id = l.task_id join d y on y.id = l.target_task_id
        union
        select dp.blocking_id, dp.blocked_id from task_deps dp
          join d x on x.id = dp.blocking_id join d y on y.id = dp.blocked_id
        union
        select t.id, t.parent_id from tasks t
          join d x on x.id = t.id join d y on y.id = t.parent_id`,
+      [MENTION_HUB],
     ),
     pool().query<{ id: string; external_id: string | null; started_at: string | null }>(
       `select s.id, s.external_id, s.started_at from sessions s
@@ -1093,7 +1102,9 @@ const corpusVersion = async (): Promise<string> => {
        (select count(*) || ':' || coalesce(max(updated_at)::text, '') from knowledge),
        (select count(*) || ':' || coalesce(max(created_at)::text, '') from knowledge_links),
        (select count(*) || ':' || coalesce(max(created_at)::text, '') from task_mentions),
-       (select count(*)::text from task_deps)) as v`,
+       (select count(*)::text from task_deps),
+       (select count(*)::text from task_links),
+       (select count(*)::text from tasks where parent_id is not null)) as v`,
   )
   return rows[0]?.v ?? ''
 }

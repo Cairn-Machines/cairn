@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 /**
- * Re-runs the text rules of migration 100 over everything already written
- * (CAIRN-463), and prints per rule how many links there were before and after.
+ * Re-runs the text rules of migrations 100 and 102 over everything already
+ * written (CAIRN-463), and prints per rule how many links there were before
+ * and after.
  *
- * Safe to run any time: links_backfill() is idempotent, each rule replacing
- * what it made from the same text. --dry-run does the work inside a
+ * Safe to run any time: links_backfill() and task_links_backfill() are
+ * idempotent, each rule replacing what it made from the same text. --dry-run does the work inside a
  * transaction and rolls it back, so the counts are exact and nothing changes.
  */
 import pg from 'pg'
@@ -20,7 +21,9 @@ const client = new pg.Client({ connectionString: url })
 await client.connect()
 try {
   await client.query('begin')
-  const { rows } = await client.query('select * from links_backfill()')
+  const { rows } = await client.query(
+    'select * from links_backfill() union all select * from task_links_backfill()',
+  )
   let before = 0
   let after = 0
   for (const r of rows) {

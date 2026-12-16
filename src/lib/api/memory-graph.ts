@@ -1,4 +1,5 @@
 import { pool } from '@/lib/db/client'
+import { MENTION_HUB } from './linking-health'
 import { resolveTarget } from './memory'
 
 /**
@@ -11,9 +12,12 @@ import { resolveTarget } from './memory'
 
 export type GraphNodeType = 'memory' | 'anchor' | 'task' | 'subject' | 'project' | 'session' | 'uri'
 export type MemoryGraphNode = { id: string; type: GraphNodeType; label: string; kind?: string; state?: string }
-export type MemoryGraphEdge = { from: string; to: string; rel: string }
+/** `weight`: how many times the one names the other, on a `mentions` edge. */
+export type MemoryGraphEdge = { from: string; to: string; rel: string; weight?: number }
 
 export const GRAPH_NODE_CAP = 300
+/** Sessions drawn per task and per kind of join, most recent first. */
+const SESSIONS_PER_TASK = 6
 
 type Frontier = { memory: Set<string>; task: Set<string>; anchor: Set<string>; subject: Set<string>; uri: Set<string> }
 
@@ -29,9 +33,9 @@ export const memoryGraph = async (around: string, depth = 1, kinds?: string[]) =
     if (!nodes.has(node.id) && nodes.size < GRAPH_NODE_CAP) nodes.set(node.id, node)
     centre ??= node.id
   }
-  const addEdge = (from: string, to: string, rel: string) => {
+  const addEdge = (from: string, to: string, rel: string, weight?: number) => {
     if (!nodes.has(from) || !nodes.has(to) || from === to) return
-    edges.set(`${from}|${rel}|${to}`, { from, to, rel })
+    edges.set(`${from}|${rel}|${to}`, { from, to, rel, ...(weight && weight > 1 ? { weight } : {}) })
   }
 
   let frontier = empty()
@@ -153,10 +157,60 @@ export const memoryGraph = async (around: string, depth = 1, kinds?: string[]) =
            from tasks c join projects pc on pc.id = c.project_id
            join tasks par on par.id = c.parent_id join projects pp on pp.id = par.project_id
           where c.id = any($1::uuid[]) or c.parent_id = any($1::uuid[])
+         union all
+         select a.id, pa.key || '-' || a.number, a.title, b.id, pb.key || '-' || b.number, b.title, l.rel
+           from task_links l join tasks a on a.id = l.task_id join projects pa on pa.id = a.project_id
+           join tasks b on b.id = l.target_task_id join projects pb on pb.id = b.project_id
+          where l.task_id = any($1::uuid[]) or l.target_task_id = any($1::uuid[])
           limit 1000`, [taskIds])
       for (const r of deps) {
         addNode({ id: `t:${r.a_ref}`, type: 'task', label: r.a_title }); addNode({ id: `t:${r.b_ref}`, type: 'task', label: r.b_title })
         addEdge(`t:${r.a_ref}`, `t:${r.b_ref}`, r.rel); next.task.add(r.a_id); next.task.add(r.b_id)
+      }
+
+      // Where else a task is named (CAIRN-463): the join most tasks have and
+      // the drawing never showed. A task naming more than MENTION_HUB others
+      // (a supervisor log, a sweep) joins nothing by naming them. Weighted by
+      // how many times the one names the other.
+      const { rows: mentions } = await pool().query(
+        `select a.id as a_id, pa.key || '-' || a.number as a_ref, a.title as a_title,
+                b.id as b_id, pb.key || '-' || b.number as b_ref, b.title as b_title, count(*)::int as weight
+           from task_mentions m
+           join tasks a on a.id = m.source_task_id join projects pa on pa.id = a.project_id
+           join tasks b on b.id = m.target_task_id join projects pb on pb.id = b.project_id
+          where (m.source_task_id = any($1::uuid[]) or m.target_task_id = any($1::uuid[]))
+            and (select count(distinct x.target_task_id) from task_mentions x where x.source_task_id = m.source_task_id) <= $2
+          group by 1, 2, 3, 4, 5, 6
+          order by weight desc, a_ref, b_ref
+          limit 400`, [taskIds, MENTION_HUB])
+      for (const r of mentions) {
+        addNode({ id: `t:${r.a_ref}`, type: 'task', label: r.a_title }); addNode({ id: `t:${r.b_ref}`, type: 'task', label: r.b_title })
+        addEdge(`t:${r.a_ref}`, `t:${r.b_ref}`, 'mentions', r.weight); next.task.add(r.a_id); next.task.add(r.b_id)
+      }
+
+      // The sessions that worked on it, and those whose request or summary
+      // named it (session_mentions, 102). Leaves: a session is not expanded.
+      const { rows: sessions } = await pool().query(
+        `with refs as (
+           select t.id, p.key || '-' || t.number as ref from tasks t join projects p on p.id = t.project_id
+            where t.id = any($1::uuid[])
+         ),
+         joined as (
+           select r.ref, s.id, s.external_id, s.started_at, s.request, 'worked_on' as rel from refs r
+             join sessions s on s.task_refs @> array[r.ref]
+           union
+           select r.ref, s.id, s.external_id, s.started_at, s.request, 'mentions' from refs r
+             join session_mentions sm on sm.task_id = r.id join sessions s on s.id = sm.session_id
+         )
+         select * from (
+           select j.*, row_number() over (partition by j.ref, j.rel order by j.started_at desc nulls last, j.id) as n from joined j
+         ) x where x.n <= $2`, [taskIds, SESSIONS_PER_TASK])
+      for (const r of sessions) {
+        const id = `se:${r.external_id ?? r.id}`
+        const day = r.started_at ? new Date(r.started_at).toISOString().slice(0, 10) : null
+        const asked = typeof r.request === 'string' ? r.request.trim().split('\n')[0] : ''
+        addNode({ id, type: 'session', label: asked || (day ? `Session of ${day}` : 'A session') })
+        addEdge(id, `t:${r.ref}`, r.rel)
       }
     }
     frontier = next
