@@ -1,6 +1,6 @@
 {
   "name": "cairn",
-  "version": "0.27.0",
+  "version": "0.27.1",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Cairn-Machines/cairn.git"
