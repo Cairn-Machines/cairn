@@ -5176,7 +5176,8 @@ Return ONLY a JSON object with these keys, each optional:
                one per project that had work, plain lines of what happened; at most 1,500
                characters each; no names, e-mails, phone numbers, amounts or client details.
   "links"      [{ "slug", "to", "rel": "relates"|"supports"|"derived_from", "reason" }]
-               only between entries that are genuinely about the same thing; at most 50.
+               only between entries that are genuinely about the same thing, across
+               projects too (the same subject met in two projects is worth one); at most 80.
   "proposals"  [{ "op": "promote", "title", "body", "kind": "fact"|"lesson", "project", "session" }]
                a learned line worth keeping that is not covered yet;
                [{ "op": "supersede", "slug", "other", "reason" }] slug is replaced by other;

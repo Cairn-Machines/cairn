@@ -20,6 +20,7 @@ import {
 } from '@/lib/api/memory'
 import { recallMemory } from '@/lib/api/memory-recall'
 import { dreamApply, dreamPlan } from '@/lib/api/memory-dream'
+import { NIGHT_CAPS } from '@/lib/memory-dream'
 import { memoryGraph } from '@/lib/api/memory-graph'
 import { buildContext } from '@/lib/api/context'
 import type { Actor } from '@/lib/api/auth'
@@ -278,7 +279,7 @@ describe('the dream', () => {
       .rejects.toThrow(/maintenance key/)
     await expect(dreamApply(maintenance, {
       day: '2026-01-05', stamp: plan.stamp, episodes: [], proposals: [],
-      links: Array.from({ length: 51 }, () => ({ slug: s('pool-cap'), to: s('pool-tenant'), rel: 'relates' as const })),
+      links: Array.from({ length: NIGHT_CAPS.links + 1 }, () => ({ slug: s('pool-cap'), to: s('pool-tenant'), rel: 'relates' as const })),
     })).rejects.toThrow(/caps/)
 
     const applied = await dreamApply(maintenance, {

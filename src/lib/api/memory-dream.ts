@@ -98,12 +98,17 @@ export const dreamPlan = async (day: string, now = Date.now()) => {
     }
   }
 
+  // Joined to no other entry, whatever tasks it names: since 100 nearly every
+  // entry links to the task it was learned on, so "no link at all" had
+  // stopped finding anything. Yesterday's entries first, then the backlog in
+  // an order that turns with the day, so the nights walk all of it rather than
+  // offering the same fifty forever (CAIRN-463).
   const orphanRows = await pool().query(
     `select k.slug, k.title from knowledge k
       where k.state = 'active' and k.kind <> 'episode' and k.superseded_by is null and k.source is null
-        and not exists (select 1 from knowledge_links l where l.knowledge_id = k.id)
+        and not exists (select 1 from knowledge_links l where l.knowledge_id = k.id and l.target_knowledge_id is not null)
         and not exists (select 1 from knowledge_links l where l.target_knowledge_id = k.id)
-      order by k.created_at desc limit $1`, [NIGHT_CAPS.links])
+      order by (k.created_at > ($2::date - 1)) desc, md5(k.slug || $2) limit $1`, [NIGHT_CAPS.links, day])
   const orphans: { slug: string; title: string; candidates: { slug: string; title: string }[] }[] = []
   for (const o of orphanRows.rows) {
     const candidates = await precise(o.title as string, ['active'], [o.slug as string], 3)

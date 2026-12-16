@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { pool } from '@/lib/db/client'
+import { dreamPlan } from '@/lib/api/memory-dream'
 
 /**
  * Every link source of 100 against the installed SQL (CAIRN-463): what text
@@ -134,6 +135,20 @@ describe('links from what is written', () => {
     expect(rows).toEqual([{ source: 'title', target_task_id: tasks.one }])
     const parent = await pool().query('select parent_id from tasks where id = $1', [tasks.three])
     expect(parent.rows[0].parent_id).toBeNull()
+  })
+})
+
+describe('the dream', () => {
+  it('offers an entry joined only to tasks as one to link to other entries', async () => {
+    await learn(s('only-tasks'), 'Only tasks', `Done under ${KEY}-1.`)
+    await learn(s('has-entry'), 'Has entry', `See [[${s('only-tasks')}]].`)
+    const plan = await dreamPlan(new Date().toISOString().slice(0, 10))
+    const offered = plan.orphans.map((o) => o.slug)
+    expect(offered).not.toContain(s('only-tasks'))
+    expect(offered).not.toContain(s('has-entry'))
+    await learn(s('lonely'), 'Lonely', `Done under ${KEY}-2.`)
+    const again = await dreamPlan(new Date().toISOString().slice(0, 10))
+    expect(again.orphans.map((o) => o.slug)).toContain(s('lonely'))
   })
 })
 

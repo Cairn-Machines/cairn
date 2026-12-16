@@ -96,7 +96,7 @@ export const memoryPaths = ({ json, body, okResponse, errorResponse }: OpenapiHe
     post: {
       summary: 'Apply one night',
       description:
-        'Episodes (at most 1,500 characters, contact details and secrets taken out), links (at most 50) and proposals ' +
+        'Episodes (at most 1,500 characters, contact details and secrets taken out), links (at most 80) and proposals ' +
         'only. Nothing is merged, superseded or archived here: those are proposals someone else accepts. Once per day, ' +
         'with a stamp under 12 hours old, maintenance key only. Applies the retention defaults on the way out.',
       requestBody: body(json(dreamApplySchema)),
