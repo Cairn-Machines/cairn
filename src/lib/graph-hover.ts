@@ -47,8 +47,12 @@ export const hoverCardFor = (
   if (joint) {
     // A task, a subject, an anchor: what it is, how many it joins, where it lives (CAIRN-463).
     const meta = [JUNCTION_NOUN[joint.type], `joins ${joint.degree}`]
+    // An anchor's sessions are one count on it, not dots (COS-2417).
+    if (joint.sessions) meta.push(`${joint.sessions} session${joint.sessions === 1 ? '' : 's'}`)
     const project = junctionProject(joint)
     if (project) meta.push(project)
+    // A Cairn OS record is read there: Croft holds its address, never its label.
+    if (joint.type === 'anchor' && joint.around?.startsWith('cos://')) meta.push('read in Cairn OS')
     return { kind: 'entry', title: junctionTitle(joint), meta: meta.join(' · '), excerpt: null }
   }
   const node = nodes.get(slug)

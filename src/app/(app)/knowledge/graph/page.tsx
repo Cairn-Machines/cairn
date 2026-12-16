@@ -14,7 +14,7 @@ import { filterKinds } from '@/lib/memory-graph-layout'
 import { MEMORY_KINDS } from '@/schemas/memory'
 import { Button, Checkbox, Input, Select } from '@/components/ui/control'
 import { GraphLoader } from './graph-loader'
-import { AroundView } from './around-view'
+import { AnchorLine, AroundView } from './around-view'
 
 export const dynamic = 'force-dynamic'
 
@@ -69,7 +69,7 @@ const AroundPage = async ({ around, depth, kinds }: { around: string; depth: num
           Map
         </Link>
         <ChevronRight size={13} className="text-fg-subtle" aria-hidden />
-        <h1 className="text-fg min-w-0 truncate text-ui">Around {graph?.around ?? around}</h1>
+        <h1 className="text-fg min-w-0 truncate text-ui">Around {graph?.anchor?.label ?? graph?.around ?? around}</h1>
       </header>
       <form method="get" className="border-border/70 flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2 text-meta md:px-4">
         <input type="hidden" name="around" value={around} />
@@ -89,6 +89,7 @@ const AroundPage = async ({ around, depth, kinds }: { around: string; depth: num
           </span>
         ) : null}
       </form>
+      {graph?.anchor ? <AnchorLine anchor={graph.anchor} /> : null}
       <div className="min-h-0 flex-1">
         {problem || !graph || !shown ? (
           <p className="text-fg-muted px-4 py-8 text-ui">{problem ?? 'Nothing to draw.'}</p>

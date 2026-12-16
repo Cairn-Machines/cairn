@@ -1,4 +1,5 @@
 import Link from 'next/link'
+import type { AroundAnchor } from '@/lib/api/memory-graph'
 import { edgeWidth, LABEL_LINE_H, layoutAround, nodeRadius, placeLabels, type AroundEdge, type AroundNode } from '@/lib/memory-graph-layout'
 
 /**
@@ -33,6 +34,30 @@ const hrefOf = (id: string) => {
     return m ? `/projects/${m[1]}/tasks/${m[2]}` : null
   }
   return `/knowledge/graph?around=${encodeURIComponent(value)}`
+}
+
+const LINK = 'text-accent decoration-accent/50 underline-offset-[3px] hover:underline rounded-sm'
+
+/**
+ * The centre's own line when it is an anchor (COS-2417): its kind and short
+ * ref, where it is read, how many sessions joined it, and the console link.
+ * Croft holds a record's address, never its label, so the label is Cairn OS's.
+ */
+export const AnchorLine = ({ anchor }: { anchor: AroundAnchor }) => {
+  const sessions = `${anchor.sessions} session${anchor.sessions === 1 ? '' : 's'}${anchor.stubs ? `, ${anchor.stubs} without words` : ''}`
+  return (
+    <p className="border-border/70 text-fg-muted flex shrink-0 flex-wrap items-baseline gap-x-2 gap-y-1 border-b px-3 py-2 text-meta md:px-4">
+      <span className="text-fg font-medium">{anchor.label}</span>
+      {anchor.ref && anchor.ref !== anchor.label ? <span className="text-fg-subtle break-all font-mono">{anchor.ref}</span> : null}
+      {anchor.readIn ? <span>· read in {anchor.readIn}</span> : null}
+      <span className="tabular-nums">· {sessions}</span>
+      {anchor.openIn ? (
+        <a href={anchor.openIn} target="_blank" rel="noopener noreferrer" className={LINK}>
+          Ouvrir dans Cairn OS
+        </a>
+      ) : null}
+    </p>
+  )
 }
 
 export const AroundView = ({

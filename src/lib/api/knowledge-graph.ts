@@ -4,10 +4,12 @@ import { components, type Edge } from '@/lib/graph-layout'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { assembleMapSteps, assembleMapYielding, packGraph, type MapEntry } from '@/lib/knowledge-map'
-import { islandsOver, unionGraph, type Junction, type JunctionType, type LinkKind, type UnionLink } from '@/lib/knowledge-union'
+import { islandsOver, unionGraph, type Junction, type JunctionEdge, type JunctionType, type LinkKind, type UnionLink } from '@/lib/knowledge-union'
 import { stalenessFor, type AgeableEntry } from '@/lib/api/staleness'
 import { recallCounts } from '@/lib/api/knowledge-use'
 import { MENTION_HUB } from '@/lib/api/linking-health'
+import { anchorLabel } from '@/lib/cairn-os-link'
+import { cosKindOf } from '@/schemas/memory'
 
 /**
  * The knowledge corpus as a map, including the parts of it joined to nothing.
@@ -580,6 +582,8 @@ export type GraphJunction = {
   project?: string | null
   /** What Around centres on, for an anchor or a URI. */
   around?: string
+  /** An anchor's sessions as one count, never one node each (COS-2417). */
+  sessions?: number
   degree: number
   x: number
   y: number
@@ -655,7 +659,7 @@ type Row = {
   superseded_by?: string | null
   state?: string | null
   knowledge_projects?: { project?: { key?: string } | null }[]
-  knowledge_entities?: { entity?: { key?: string } | null }[]
+  knowledge_entities?: { entity?: { key?: string; ref?: string | null } | null }[]
   knowledge_people?: unknown[]
   knowledge_agents?: unknown[]
 }
@@ -755,7 +759,7 @@ const analyse = async (): Promise<Analysed> => {
   const { data, error } = await admin()
     .from('knowledge')
     .select(
-      'id, slug, title, body, superseded_by, state, created_at, updated_at, verified_at, source_task_id, source_session_id, source_session_ref, knowledge_projects(project:projects(key)), knowledge_entities(entity:entities(key)), knowledge_people(user_id), knowledge_agents(agent_name)',
+      'id, slug, title, body, superseded_by, state, created_at, updated_at, verified_at, source_task_id, source_session_id, source_session_ref, knowledge_projects(project:projects(key)), knowledge_entities(entity:entities(key, ref)), knowledge_people(user_id), knowledge_agents(agent_name)',
     )
   if (error) throw new Error(error.message)
 
@@ -844,6 +848,7 @@ const projectKeyOf = (row: Row): string | null =>
 /** Its own entity scope, if it was given one. Sorted for the same reason. */
 const entityKeyOf = (row: Row): string | null =>
   (row.knowledge_entities ?? [])
+    .filter((link) => !link.entity?.ref)
     .map((link) => link.entity?.key)
     .filter((key): key is string => Boolean(key))
     .sort()[0] ?? null
@@ -856,9 +861,13 @@ const entityKeyOf = (row: Row): string | null =>
  * small queries against a join that would otherwise be nested three deep in a
  * client that has never been asked to do that.
  */
-/** Every world and what it is called. Five rows; read alongside the rest. */
+/**
+ * Every world and what it is called. Five rows; read alongside the rest. An
+ * anchor with a ref is a record somebody else owns, not a world (COS-2417):
+ * it is drawn as a hub, and its title, if any, never travels.
+ */
 const entityTitles = async (): Promise<{ key: string; title: string }[]> => {
-  const { data, error } = await admin().from('entities').select('key, title').order('key')
+  const { data, error } = await admin().from('entities').select('key, title').is('ref', null).order('key')
   if (error) throw new Error(error.message)
   return (data ?? []).map((row) => ({
     key: row.key as string,
@@ -869,15 +878,17 @@ const entityTitles = async (): Promise<{ key: string; title: string }[]> => {
 const entityByProject = async (): Promise<Map<string, string>> => {
   const { data, error } = await admin()
     .from('project_entities')
-    .select('project:projects(key), entity:entities(key)')
+    .select('project:projects(key), entity:entities(key, ref)')
   if (error) throw new Error(error.message)
   const out = new Map<string, string>()
   for (const row of (data ?? []) as unknown as {
     project?: { key?: string } | { key?: string }[] | null
-    entity?: { key?: string } | { key?: string }[] | null
+    entity?: { key?: string; ref?: string | null } | { key?: string; ref?: string | null }[] | null
   }[]) {
     const p = Array.isArray(row.project) ? row.project[0]?.key : row.project?.key
-    const e = Array.isArray(row.entity) ? row.entity[0]?.key : row.entity?.key
+    const bound = Array.isArray(row.entity) ? row.entity[0] : row.entity
+    // A project bound to a record (an anchor with a ref) is not in that world.
+    const e = bound?.ref ? undefined : bound?.key
     // A project can belong to more than one entity. First by name wins, so
     // the answer does not depend on scan order.
     if (p && e && (!out.has(p) || (out.get(p) as string) > e)) out.set(p, e)
@@ -918,7 +929,37 @@ type Joins = {
   links: UnionLink[]
   junctions: Map<string, Junction>
   taskEdges: { a: string; b: string }[]
+  junctionEdges: JunctionEdge[]
 }
+
+/** An anchor as the map reads it: ids, its kind and short ref, and its joins counted by group. */
+export type AnchorRow = {
+  id: string
+  key: string
+  kind: string
+  title: string | null
+  ref: string | null
+  alias: string | null
+  /** Distinct sessions joined to it through session_anchors. */
+  sessions: number
+  /** The keys of the projects bound to it (project_entities), sorted. */
+  projects: string[]
+}
+
+/**
+ * An anchor as a junction (COS-2417). A Cairn OS record reads by kind and short
+ * ref ("chantier P-12"), never by a title: Croft holds none, and the label is
+ * read live in Cairn OS. An anchor with a ref is drawn whatever joins it (a
+ * link, a scope, a project, a session, a task), in its bound project's
+ * cluster; its sessions are one count on it, not one dot each.
+ */
+export const anchorJunction = (e: AnchorRow): Omit<Junction, 'type'> => ({
+  key: `a:${e.key}`,
+  label: cosKindOf(e.ref) ? anchorLabel(e) : e.title || e.key,
+  project: e.projects[0] ?? null,
+  ...(e.ref ? { around: e.ref, pinned: true } : {}),
+  ...(e.sessions > 0 ? { sessions: e.sessions } : {}),
+})
 
 const DRAWN_TASKS = `
   select target_task_id as id from knowledge_links where target_task_id is not null
@@ -947,7 +988,7 @@ const query = <R extends Record<string, unknown>>(sql: string, params?: unknown[
   capped(() => pool().query<R>(sql, params))
 
 const readJoins = async (): Promise<Joins> => {
-  const [links, tasks, edges, sessions, subjects, anchors] = await Promise.all([
+  const [links, tasks, edges, sessions, subjects, anchors, anchorJoins] = await Promise.all([
     query<{
       knowledge_id: string
       origin: string
@@ -999,9 +1040,31 @@ const readJoins = async (): Promise<Joins> => {
       `select s.id, s.number, s.title from subjects s
         where s.id in (select target_subject_id from knowledge_links where target_subject_id is not null)`,
     ),
-    query<{ id: string; key: string; title: string; ref: string | null }>(
-      `select e.id, e.key, e.title, e.ref from entities e
-        where e.id in (select target_entity_id from knowledge_links where target_entity_id is not null)`,
+    // Linked as before, or (with a ref) joined by a scope, a project, a session
+    // or a task; sessions and projects counted by group in the same query.
+    query<AnchorRow>(
+      `with sessions as (
+         select entity_id, count(distinct session_id)::int as n from session_anchors group by entity_id
+       ),
+       bound as (
+         select pe.entity_id, array_agg(p.key order by p.key) as keys
+           from project_entities pe join projects p on p.id = pe.project_id group by pe.entity_id
+       )
+       select e.id, e.key, e.kind, e.title, e.ref, e.alias,
+              coalesce(s.n, 0) as sessions, coalesce(b.keys, '{}') as projects
+         from entities e
+         left join sessions s on s.entity_id = e.id
+         left join bound b on b.entity_id = e.id
+        where e.id in (select target_entity_id from knowledge_links where target_entity_id is not null)
+           or (e.ref is not null and (s.entity_id is not null or b.entity_id is not null
+               or exists (select 1 from task_anchors ta where ta.entity_id = e.id)
+               or exists (select 1 from knowledge_entities ke where ke.entity_id = e.id)))`,
+    ),
+    query<{ id: string; entity_id: string; via: 'scope' | 'task' }>(
+      `select ke.knowledge_id as id, ke.entity_id, 'scope' as via
+         from knowledge_entities ke join entities e on e.id = ke.entity_id where e.ref is not null
+       union all
+       select ta.task_id, ta.entity_id, 'task' from task_anchors ta`,
     ),
   ])
 
@@ -1019,9 +1082,7 @@ const readJoins = async (): Promise<Joins> => {
   for (const s of subjects.rows) {
     put('subject', s.id, { key: `s:LAB-${s.number}`, label: `LAB-${s.number} · ${s.title}`, project: null, around: `LAB-${s.number}` })
   }
-  for (const e of anchors.rows) {
-    put('anchor', e.id, { key: `a:${e.key}`, label: e.title || e.key, project: null, ...(e.ref ? { around: e.ref } : {}) })
-  }
+  for (const e of anchors.rows) put('anchor', e.id, anchorJunction(e))
 
   const out: UnionLink[] = []
   for (const l of links.rows) {
@@ -1044,7 +1105,12 @@ const readJoins = async (): Promise<Joins> => {
     }
     out.push({ from: l.knowledge_id, to, origin: l.origin, rule: l.rule })
   }
-  return { links: out, junctions, taskEdges: edges.rows }
+  const junctionEdges: JunctionEdge[] = []
+  for (const j of anchorJoins.rows) {
+    if (j.via === 'scope') out.push({ from: j.id, to: { type: 'anchor', id: j.entity_id }, origin: 'scope', rule: null })
+    else junctionEdges.push({ a: `task:${j.id}`, b: `anchor:${j.entity_id}`, kind: 'anchor' })
+  }
+  return { links: out, junctions, taskEdges: edges.rows, junctionEdges }
 }
 
 const mapEntryOf = (
@@ -1138,7 +1204,7 @@ const fnv = (text: string): string => {
 }
 let codeId: string | null = null
 const mapCode = (): string => {
-  codeId ??= `${readBuildId()}.${fnv([assembleMapSteps, unionGraph, islandsOver, packGraph, readJoins, analyse].map(String).join('\n'))}`
+  codeId ??= `${readBuildId()}.${fnv([assembleMapSteps, unionGraph, islandsOver, packGraph, readJoins, anchorJunction, analyse].map(String).join('\n'))}`
   return codeId
 }
 
@@ -1169,7 +1235,11 @@ const corpusVersion = (): Promise<string> => {
          (select count(*) || ':' || coalesce(max(updated_at)::text, '') from entities),
          (select count(*) || ':' || coalesce(max(updated_at)::text, '') from sessions),
          (select count(*) || ':' || coalesce(max(created_at)::text, '') from knowledge_people),
-         (select count(*) || ':' || coalesce(max(created_at)::text, '') from knowledge_agents)) as v`,
+         (select count(*) || ':' || coalesce(max(created_at)::text, '') from knowledge_agents),
+         (select count(*) || ':' || coalesce(max(created_at)::text, '') from knowledge_entities),
+         (select count(*) || ':' || coalesce(max(created_at)::text, '') from project_entities),
+         (select count(*) || ':' || coalesce(max(created_at)::text, '') from session_anchors),
+         (select count(*) || ':' || coalesce(max(created_at)::text, '') from task_anchors)) as v`,
     )
     .then((r) => `${mapCode()}|${fnv(r.rows[0]?.v ?? '')}`)
   lastVersion = { at: Date.now(), value }
