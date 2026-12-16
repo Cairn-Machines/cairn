@@ -103,11 +103,43 @@ export const hubsFor = (counts: ReadonlyMap<string, number>): Map<string, { x: n
   return out
 }
 
+/** Runs a stepped computation to its end in one go. */
+export const drain = <T>(steps: Generator<void, T>): T => {
+  let next = steps.next()
+  while (!next.done) next = steps.next()
+  return next.value
+}
+
+/**
+ * Runs it to its end, handing the event loop back every few milliseconds
+ * (CAIRN-463): a rebuild of the whole map is seconds of arithmetic, and a
+ * server that cannot answer anything else meanwhile is down for that long.
+ */
+export const drainYielding = async <T>(steps: Generator<void, T>, sliceMs = 12): Promise<T> => {
+  let since = Date.now()
+  let next = steps.next()
+  while (!next.done) {
+    if (Date.now() - since >= sliceMs) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      since = Date.now()
+    }
+    next = steps.next()
+  }
+  return next.value
+}
+
 export const layoutClusters = (
   nodes: readonly ClusterNode[],
   edges: readonly ClusterEdge[],
   loose: ReadonlySet<number> = new Set(),
-): ClusterLayout => {
+): ClusterLayout => drain(layoutClusterSteps(nodes, edges, loose))
+
+/** The layout, one force iteration per step, so a caller can yield between them. */
+export function* layoutClusterSteps(
+  nodes: readonly ClusterNode[],
+  edges: readonly ClusterEdge[],
+  loose: ReadonlySet<number> = new Set(),
+): Generator<void, ClusterLayout> {
   const count = nodes.length
   const pos = new Float64Array(count * 3)
   const groupOf = (n: ClusterNode) => (n.groups.length > 0 ? n.groups : [GLOBAL])
@@ -268,6 +300,7 @@ export const layoutClusters = (
       pos[i * 3 + 1] = y + vy
       pos[i * 3 + 2] = (pos[i * 3 + 2] as number) + vz
     }
+    yield
   }
 
   // Where each cluster actually settled: the median of its members.

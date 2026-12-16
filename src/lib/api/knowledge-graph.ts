@@ -1,7 +1,9 @@
 import { admin, pool } from '@/lib/db/client'
 import { normalizeSlugRef } from '@/schemas/knowledge'
 import { components, type Edge } from '@/lib/graph-layout'
-import { assembleMap, type MapEntry } from '@/lib/knowledge-map'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { assembleMapSteps, assembleMapYielding, packGraph, type MapEntry } from '@/lib/knowledge-map'
 import { islandsOver, unionGraph, type Junction, type JunctionType, type LinkKind, type UnionLink } from '@/lib/knowledge-union'
 import { stalenessFor, type AgeableEntry } from '@/lib/api/staleness'
 import { recallCounts } from '@/lib/api/knowledge-use'
@@ -654,6 +656,8 @@ type Row = {
   state?: string | null
   knowledge_projects?: { project?: { key?: string } | null }[]
   knowledge_entities?: { entity?: { key?: string } | null }[]
+  knowledge_people?: unknown[]
+  knowledge_agents?: unknown[]
 }
 
 /**
@@ -751,7 +755,7 @@ const analyse = async (): Promise<Analysed> => {
   const { data, error } = await admin()
     .from('knowledge')
     .select(
-      'id, slug, title, body, superseded_by, state, created_at, updated_at, verified_at, source_task_id, source_session_id, source_session_ref, knowledge_projects(project:projects(key)), knowledge_entities(entity:entities(key))',
+      'id, slug, title, body, superseded_by, state, created_at, updated_at, verified_at, source_task_id, source_session_id, source_session_ref, knowledge_projects(project:projects(key)), knowledge_entities(entity:entities(key)), knowledge_people(user_id), knowledge_agents(agent_name)',
     )
   if (error) throw new Error(error.message)
 
@@ -766,8 +770,16 @@ const analyse = async (): Promise<Analysed> => {
    * entry count as "referenced, but never written" — the map contradicting the
    * page it is a map of, and inflating the one headline the page exists for.
    */
-  // Only what everyone reads: a proposed or archived entry is not on the map (CAIRN-463).
-  const rows = all.filter((row) => !row.superseded_by && (row.state ?? 'active') === 'active')
+  // Only what everyone reads (CAIRN-463): a proposed or archived entry is not
+  // on the map, nor one person's own memory or one agent's lesson, which
+  // recall hands only to them. The map is one picture for every reader.
+  const rows = all.filter(
+    (row) =>
+      !row.superseded_by &&
+      (row.state ?? 'active') === 'active' &&
+      !row.knowledge_people?.length &&
+      !row.knowledge_agents?.length,
+  )
   const exists = new Set(all.map((row) => normalizeSlugRef(row.slug)))
   const bySlug = new Map(rows.map((row) => [normalizeSlugRef(row.slug), row]))
 
@@ -914,9 +926,29 @@ const DRAWN_TASKS = `
   select source_task_id from knowledge
    where source_task_id is not null and superseded_by is null and state = 'active'`
 
+/**
+ * At most two of the build's queries at once: the pool is ten connections for
+ * every request this server answers, and a rebuild took nine (CAIRN-463).
+ */
+const BUILD_SLOTS = 2
+let busy = 0
+const waiting: (() => void)[] = []
+const capped = async <T>(job: () => Promise<T>): Promise<T> => {
+  if (busy >= BUILD_SLOTS) await new Promise<void>((resolve) => waiting.push(resolve))
+  busy += 1
+  try {
+    return await job()
+  } finally {
+    busy -= 1
+    waiting.shift()?.()
+  }
+}
+const query = <R extends Record<string, unknown>>(sql: string, params?: unknown[]) =>
+  capped(() => pool().query<R>(sql, params))
+
 const readJoins = async (): Promise<Joins> => {
   const [links, tasks, edges, sessions, subjects, anchors] = await Promise.all([
-    pool().query<{
+    query<{
       knowledge_id: string
       origin: string
       rule: string | null
@@ -931,12 +963,12 @@ const readJoins = async (): Promise<Joins> => {
               target_subject_id, target_entity_id, target_uri
          from knowledge_links`,
     ),
-    pool().query<{ id: string; key: string; number: number; title: string }>(
+    query<{ id: string; key: string; number: number; title: string }>(
       `with d as (${DRAWN_TASKS})
        select t.id, p.key, t.number, t.title from tasks t join projects p on p.id = t.project_id
         where t.id in (select id from d)`,
     ),
-    pool().query<{ a: string; b: string }>(
+    query<{ a: string; b: string }>(
       `with d as materialized (${DRAWN_TASKS}),
        hubs as materialized (
          select source_task_id as id from task_mentions group by 1 having count(distinct target_task_id) > $1
@@ -955,7 +987,7 @@ const readJoins = async (): Promise<Joins> => {
          join d x on x.id = t.id join d y on y.id = t.parent_id`,
       [MENTION_HUB],
     ),
-    pool().query<{ id: string; external_id: string | null; started_at: string | null }>(
+    query<{ id: string; external_id: string | null; started_at: string | null }>(
       `select s.id, s.external_id, s.started_at from sessions s
         where s.id in (
           select target_session_id from knowledge_links where target_session_id is not null
@@ -963,11 +995,11 @@ const readJoins = async (): Promise<Joins> => {
           select source_session_id from knowledge
            where source_session_id is not null and superseded_by is null and state = 'active')`,
     ),
-    pool().query<{ id: string; number: number; title: string }>(
+    query<{ id: string; number: number; title: string }>(
       `select s.id, s.number, s.title from subjects s
         where s.id in (select target_subject_id from knowledge_links where target_subject_id is not null)`,
     ),
-    pool().query<{ id: string; key: string; title: string; ref: string | null }>(
+    query<{ id: string; key: string; title: string; ref: string | null }>(
       `select e.id, e.key, e.title, e.ref from entities e
         where e.id in (select target_entity_id from knowledge_links where target_entity_id is not null)`,
     ),
@@ -1087,50 +1119,111 @@ export const knowledgeGaps = async (): Promise<KnowledgeGaps> => {
 }
 
 /**
+ * Which code drew the map: this build, and the map's own functions. A version
+ * that names only the data outlived a deploy that changed the payload's shape
+ * (CAIRN-463), and a browser kept the old one for a year.
+ */
+const readBuildId = (): string => {
+  if (process.env.CAIRN_BUILD_ID) return process.env.CAIRN_BUILD_ID
+  try {
+    return readFileSync(join(process.cwd(), '.next', 'BUILD_ID'), 'utf8').trim()
+  } catch {
+    return 'dev'
+  }
+}
+const fnv = (text: string): string => {
+  let h = 0x811c9dc5
+  for (let i = 0; i < text.length; i += 1) h = Math.imul(h ^ text.charCodeAt(i), 16777619) >>> 0
+  return h.toString(36)
+}
+let codeId: string | null = null
+const mapCode = (): string => {
+  codeId ??= `${readBuildId()}.${fnv([assembleMapSteps, unionGraph, islandsOver, packGraph, readJoins, analyse].map(String).join('\n'))}`
+  return codeId
+}
+
+/**
  * Whether anything the map draws has changed, in one cheap query.
  *
  * The map is `force-dynamic`, and every open tab re-renders it through
  * `router.refresh()` each time the live stream reports a change — which while
  * agents are working is every four seconds. Everything behind this is keyed on
- * the answer. Since the map draws links and the work graph too (CAIRN-463),
- * those are counted as well: a note naming a task moves the map without
- * touching an entry.
+ * the answer. Counts alone missed a change that keeps them (a task moved to
+ * another parent, a title edited, a mention rewritten), so every table the map
+ * reads gives its count and its latest write (CAIRN-463).
  */
-const corpusVersion = async (): Promise<string> => {
-  const { rows } = await pool().query<{ v: string }>(
-    `select concat_ws('|',
-       (select count(*) || ':' || coalesce(max(updated_at)::text, '') from knowledge),
-       (select count(*) || ':' || coalesce(max(created_at)::text, '') from knowledge_links),
-       (select count(*) || ':' || coalesce(max(created_at)::text, '') from task_mentions),
-       (select count(*)::text from task_deps),
-       (select count(*)::text from task_links),
-       (select count(*)::text from tasks where parent_id is not null)) as v`,
-  )
-  return rows[0]?.v ?? ''
+const VERSION_TTL_MS = 3000
+let lastVersion: { at: number; value: Promise<string> } | null = null
+const corpusVersion = (): Promise<string> => {
+  if (lastVersion && Date.now() - lastVersion.at < VERSION_TTL_MS) return lastVersion.value
+  const value = pool()
+    .query<{ v: string }>(
+      `select concat_ws('|',
+         (select count(*) || ':' || coalesce(max(updated_at)::text, '') from knowledge),
+         (select count(*) || ':' || coalesce(max(created_at)::text, '') from knowledge_links),
+         (select count(*) || ':' || coalesce(max(written_at)::text, '') from task_mentions),
+         (select count(*) || ':' || coalesce(max(created_at)::text, '') from task_deps),
+         (select count(*) || ':' || coalesce(max(created_at)::text, '') from task_links),         (select count(*) || ':' || coalesce(max(updated_at)::text, '') from tasks),
+         (select count(*) || ':' || coalesce(max(updated_at)::text, '') from projects),
+         (select count(*) || ':' || coalesce(max(updated_at)::text, '') from subjects),
+         (select count(*) || ':' || coalesce(max(updated_at)::text, '') from entities),
+         (select count(*) || ':' || coalesce(max(updated_at)::text, '') from sessions),
+         (select count(*) || ':' || coalesce(max(created_at)::text, '') from knowledge_people),
+         (select count(*) || ':' || coalesce(max(created_at)::text, '') from knowledge_agents)) as v`,
+    )
+    .then((r) => `${mapCode()}|${fnv(r.rows[0]?.v ?? '')}`)
+  lastVersion = { at: Date.now(), value }
+  value.catch(() => {
+    if (lastVersion?.value === value) lastVersion = null
+  })
+  return value
 }
 
 /**
  * The last graph built, kept in this process by the version it was built for.
  *
  * It used to sit in Next's data cache, which refuses an item over 2 MB, and
- * the map with its junctions is past that at today's corpus: every request
- * would have rebuilt it. One graph, in memory, shared by every request that
- * asks for the same version while it is being built, and replaced the moment
- * the corpus moves. A new deploy starts without it, which is what a change to
- * the graph's shape needs anyway.
+ * the map with its junctions is past that at today's corpus. One graph, in
+ * memory, shared by every request.
+ *
+ * When the corpus moves, the graph already built is served while the next one
+ * is built behind it, and at most one build starts every 30 s (CAIRN_MAP_REBUILD_MS)
+ * (CAIRN-463): agents writing every few seconds used to start a rebuild of
+ * several seconds for each open tab's refresh. Only the very first request of
+ * a process waits for a build.
  */
+const rebuildEveryMs = () => Number(process.env.CAIRN_MAP_REBUILD_MS ?? 30_000)
 let kept: { version: string; graph: Promise<KnowledgeGraph> } | null = null
+let building: Promise<void> | null = null
+let lastStart = 0
+
+const startBuild = (version: string): Promise<KnowledgeGraph> => {
+  lastStart = Date.now()
+  const graph = buildGraph().then((g) => ({ ...g, version }))
+  building = graph.then(
+    () => {
+      kept = { version, graph }
+    },
+    () => undefined,
+  ).finally(() => {
+    building = null
+  })
+  return graph
+}
 
 export const knowledgeGraph = async (): Promise<KnowledgeGraph> => {
   const version = await corpusVersion()
-  if (kept?.version !== version) {
-    const graph = buildGraph().then((g) => ({ ...g, version }))
+  if (kept?.version === version) return kept.graph
+  if (!kept) {
+    // Nothing to serve yet: this one waits, and so does every request behind it.
+    const graph = startBuild(version)
     kept = { version, graph }
-    // A failed build is not kept: the next request tries again.
     graph.catch(() => {
       if (kept?.graph === graph) kept = null
     })
+    return graph
   }
+  if (!building && Date.now() - lastStart >= rebuildEveryMs()) void startBuild(version)
   return kept.graph
 }
 
@@ -1138,14 +1231,17 @@ const healthOf = (
   s: { stale: boolean; unverifiedDays: number | null } | undefined,
 ): GraphNode['health'] => (s?.stale ? 'stale' : s?.unverifiedDays != null ? 'unverified' : undefined)
 
+// One step after another, two queries at most inside readJoins, and the
+// layout yields to the event loop: a rebuild must not take the server with it.
 const buildGraph = async (): Promise<KnowledgeGraph> => {
-  const [a, worldOf, entities, joins] = await Promise.all([analyse(), entityByProject(), entityTitles(), readJoins()])
+  const a = await analyse()
+  const worldOf = await entityByProject()
+  const entities = await entityTitles()
+  const joins = await readJoins()
   const live = a.rows.filter((row) => row.id)
-  const [aged, recalled] = await Promise.all([
-    stalenessFor('', live as unknown as AgeableEntry[]).catch(() => new Map()),
-    recallCounts(live.map((row) => row.id as string)).catch(() => new Map()),
-  ])
-  return assembleMap({
+  const aged = await stalenessFor('', live as unknown as AgeableEntry[]).catch(() => new Map())
+  const recalled = await recallCounts(live.map((row) => row.id as string)).catch(() => new Map())
+  return assembleMapYielding({
     entries: live.map((row) => mapEntryOf(row, worldOf, aged, recalled)),
     ...joins,
     missing: a.missing,

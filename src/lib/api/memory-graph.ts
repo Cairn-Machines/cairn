@@ -48,12 +48,19 @@ export const memoryGraph = async (around: string, depth = 1, kinds?: string[]) =
 
   const memoryNode = (r: Record<string, unknown>): MemoryGraphNode =>
     ({ id: `k:${r.slug}`, type: 'memory', label: r.title as string, kind: r.kind as string, state: r.state as string })
-  const keep = (r: Record<string, unknown>) => !kinds || kinds.includes(r.kind as string)
+  // What the map draws (CAIRN-463): an active entry, never a proposed or an
+  // archived one, unless it is the one asked about.
+  const asked = new Set<string>()
+  const keep = (r: Record<string, unknown>) =>
+    (asked.has(r.slug as string) || (r.state ?? 'active') === 'active') && (!kinds || kinds.includes(r.kind as string))
 
   // Seed the start node itself.
   if (frontier.memory.size) {
     const { rows } = await pool().query('select slug, title, kind, state from knowledge where id = any($1::uuid[])', [[...frontier.memory]])
-    rows.forEach((r) => addNode(memoryNode(r)))
+    rows.forEach((r) => {
+      asked.add(r.slug)
+      addNode(memoryNode(r))
+    })
   }
   if (frontier.task.size) {
     const { rows } = await pool().query(`select p.key || '-' || t.number as ref, t.title from tasks t join projects p on p.id = t.project_id where t.id = any($1::uuid[])`, [[...frontier.task]])
@@ -106,7 +113,7 @@ export const memoryGraph = async (around: string, depth = 1, kinds?: string[]) =
       if (!keep(src)) continue
       addNode(memoryNode(src)); next.memory.add(r.src_id)
       let to: string | null = null
-      if (r.tk_id) { if (!keep({ kind: r.tk_kind })) continue; addNode(memoryNode({ slug: r.tk_slug, title: r.tk_title, kind: r.tk_kind, state: r.tk_state })); to = `k:${r.tk_slug}`; next.memory.add(r.tk_id) }
+      if (r.tk_id) { if (!keep({ slug: r.tk_slug, kind: r.tk_kind, state: r.tk_state })) continue; addNode(memoryNode({ slug: r.tk_slug, title: r.tk_title, kind: r.tk_kind, state: r.tk_state })); to = `k:${r.tk_slug}`; next.memory.add(r.tk_id) }
       else if (r.t_id) { addNode({ id: `t:${r.t_ref}`, type: 'task', label: r.t_title }); to = `t:${r.t_ref}`; next.task.add(r.t_id) }
       else if (r.e_id) { addNode({ id: `a:${r.e_key}`, type: 'anchor', label: r.e_label, kind: r.e_kind }); to = `a:${r.e_key}`; next.anchor.add(r.e_id) }
       else if (r.s_id) { addNode({ id: `s:${r.s_ref}`, type: 'subject', label: r.s_title }); to = `s:${r.s_ref}`; next.subject.add(r.s_id) }
@@ -172,14 +179,23 @@ export const memoryGraph = async (around: string, depth = 1, kinds?: string[]) =
       // the drawing never showed. A task naming more than MENTION_HUB others
       // (a supervisor log, a sweep) joins nothing by naming them. Weighted by
       // how many times the one names the other.
+      // The hubs are counted once, over the candidate sources only, as the map does.
       const { rows: mentions } = await pool().query(
-        `select a.id as a_id, pa.key || '-' || a.number as a_ref, a.title as a_title,
+        `with cand as materialized (
+           select source_task_id, target_task_id from task_mentions
+            where source_task_id = any($1::uuid[]) or target_task_id = any($1::uuid[])
+         ),
+         hubs as materialized (
+           select x.source_task_id as id from task_mentions x
+            where x.source_task_id in (select source_task_id from cand)
+            group by 1 having count(distinct x.target_task_id) > $2
+         )
+         select a.id as a_id, pa.key || '-' || a.number as a_ref, a.title as a_title,
                 b.id as b_id, pb.key || '-' || b.number as b_ref, b.title as b_title, count(*)::int as weight
-           from task_mentions m
+           from cand m
            join tasks a on a.id = m.source_task_id join projects pa on pa.id = a.project_id
            join tasks b on b.id = m.target_task_id join projects pb on pb.id = b.project_id
-          where (m.source_task_id = any($1::uuid[]) or m.target_task_id = any($1::uuid[]))
-            and (select count(distinct x.target_task_id) from task_mentions x where x.source_task_id = m.source_task_id) <= $2
+          where m.source_task_id not in (select id from hubs)
           group by 1, 2, 3, 4, 5, 6
           order by weight desc, a_ref, b_ref
           limit 400`, [taskIds, MENTION_HUB])

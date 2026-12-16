@@ -91,15 +91,43 @@ describe('the knowledge map (CAIRN-463)', () => {
     expect(graph.hubs?.some((h) => h.key === KEY && h.count === 3)).toBe(true)
   })
 
-  it('keeps the build until the corpus changes, and packs it without loss', async () => {
+  it('keeps the build until the corpus changes, serves it while the next is built, and packs it without loss', async () => {
+    process.env.CAIRN_MAP_REBUILD_MS = '0'
     const first = await knowledgeGraph()
     const again = await knowledgeGraph()
     expect(again).toBe(first)
     expect(first.version).toBeTruthy()
     await learn(s('late'), `Late, and joined to [[${s('b')}]].`)
-    const after = await knowledgeGraph()
+    // The version is read at most every 3 s; past that the old graph is served at once and the next one is built.
+    await new Promise((resolve) => setTimeout(resolve, 3100))
+    expect(await knowledgeGraph()).toBe(first)
+    let after = first
+    for (let i = 0; i < 100 && after.version === first.version; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      after = await knowledgeGraph()
+    }
     expect(after.version).not.toBe(first.version)
     expect(after.nodes.some((n) => n.slug === s('late'))).toBe(true)
     expect(unpackGraph(packGraph(after)).edges.length).toBe(after.edges.length)
+  })
+
+  it("keeps one person's own memory and one agent's lessons off the map", async () => {
+    const before = await knowledgeGraph()
+    const mine = await learn(s('mine'), `Only mine, about [[${s('a')}]].`)
+    await pool().query('insert into knowledge_people (knowledge_id, user_id) values ($1, $2)', [mine, ownerId])
+    const lesson = await learn(s('lesson'), `An agent's lesson about [[${s('a')}]].`)
+    await pool().query("insert into knowledge_agents (knowledge_id, agent_name) values ($1, 'codex')", [lesson])
+    await new Promise((resolve) => setTimeout(resolve, 3100))
+    let graph = await knowledgeGraph()
+    for (let i = 0; i < 100 && graph.version === before.version; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      graph = await knowledgeGraph()
+    }
+    const slugs = new Set(graph.nodes.map((n) => n.slug))
+    expect(slugs.has(s('b'))).toBe(true)
+    expect(slugs.has(s('mine'))).toBe(false)
+    expect(slugs.has(s('lesson'))).toBe(false)
+    // Referenced by them, but they are not "never written" either.
+    expect(graph.missing.some((m) => m.slug === s('mine') || m.slug === s('lesson'))).toBe(false)
   })
 })

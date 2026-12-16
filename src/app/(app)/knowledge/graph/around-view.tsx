@@ -1,5 +1,5 @@
 import Link from 'next/link'
-import { edgeWidth, layoutAround, type AroundEdge, type AroundNode } from '@/lib/memory-graph-layout'
+import { edgeWidth, LABEL_LINE_H, layoutAround, nodeRadius, placeLabels, type AroundEdge, type AroundNode } from '@/lib/memory-graph-layout'
 
 /**
  * One thing's neighbourhood, drawn on the server from a pure layout: rings by
@@ -44,7 +44,10 @@ export const AroundView = ({
   nodes: AroundNode[]
   edges: AroundEdge[]
 }) => {
-  const { placed, extent } = layoutAround(centre, nodes, edges)
+  const { placed, extent: nodesExtent } = layoutAround(centre, nodes, edges)
+  const { labels, extent: labelsExtent } = placeLabels(centre, placed)
+  const extent = Math.max(nodesExtent, labelsExtent)
+  const labelOf = new Map(labels.map((l) => [l.id, l]))
   const at = new Map(placed.map((p) => [p.id, p]))
   const types = [...new Set(placed.map((p) => p.type))].sort()
   const mentions = edges.some((e) => e.rel === 'mentions')
@@ -85,15 +88,35 @@ export const AroundView = ({
             </g>
           )
         })}
+        {labels.map((l) =>
+          l.leader ? (
+            <line key={`leader-${l.id}`} x1={l.leader.x1} y1={l.leader.y1} x2={l.leader.x2} y2={l.leader.y2}
+              stroke="var(--border)" strokeWidth={0.8} />
+          ) : null,
+        )}
         {placed.map((p) => {
           const href = hrefOf(p.id)
           const fill = p.type === 'memory' && p.kind ? (KIND_TONE[p.kind] ?? TONE.memory) : (TONE[p.type] ?? 'var(--fg-muted)')
+          const label = labelOf.get(p.id)
+          // Whole, on as many lines as it needs, clear of every other label (placeLabels).
           const dot = (
-            <g transform={`translate(${p.x} ${p.y})`}>
-              <circle r={p.id === centre ? 11 : 7} fill={fill} stroke="var(--surface)" strokeWidth={2} />
-              <text y={p.id === centre ? 26 : 20} textAnchor="middle" className="fill-[var(--fg-muted)]" style={{ fontSize: 11 }}>
-                {p.label.length > 28 ? `${p.label.slice(0, 27)}…` : p.label}
-              </text>
+            <g>
+              <circle cx={p.x} cy={p.y} r={nodeRadius(p.id, centre)} fill={fill} stroke="var(--surface)" strokeWidth={2} />
+              {label ? (
+                <text
+                  x={label.x}
+                  y={label.y}
+                  textAnchor={label.anchor}
+                  className={p.id === centre ? 'fill-[var(--fg)]' : 'fill-[var(--fg-muted)]'}
+                  style={{ fontSize: 11, paintOrder: 'stroke', stroke: 'var(--surface)', strokeWidth: 3, strokeLinejoin: 'round' }}
+                >
+                  {label.lines.map((line, i) => (
+                    <tspan key={i} x={label.x} dy={i === 0 ? 0 : LABEL_LINE_H}>
+                      {line}
+                    </tspan>
+                  ))}
+                </text>
+              ) : null}
               <title>{`${p.type}${p.kind ? ` · ${p.kind}` : ''}: ${p.label}`}</title>
             </g>
           )

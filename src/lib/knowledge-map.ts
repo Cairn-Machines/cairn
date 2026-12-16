@@ -1,5 +1,5 @@
 import type { GraphJunction, GraphNode, KnowledgeGraph, MissingNode } from '@/lib/api/knowledge-graph'
-import { GLOBAL, layoutClusters } from '@/lib/graph-cluster'
+import { GLOBAL, drain, drainYielding, layoutClusterSteps } from '@/lib/graph-cluster'
 import { LINK_KINDS, islandsOver, unionGraph, type Junction, type LinkKind, type TaskEdge, type UnionLink } from '@/lib/knowledge-union'
 
 /**
@@ -110,7 +110,13 @@ export const unpackGraph = (packed: PackedGraph): KnowledgeGraph => {
   return { ...rest, edges }
 }
 
-export const assembleMap = (inputs: MapInputs, cap = MAP_CAP): KnowledgeGraph => {
+export const assembleMap = (inputs: MapInputs, cap = MAP_CAP): KnowledgeGraph => drain(assembleMapSteps(inputs, cap))
+
+/** The same, handing the event loop back between layout iterations: what the server builds with. */
+export const assembleMapYielding = (inputs: MapInputs, cap = MAP_CAP): Promise<KnowledgeGraph> =>
+  drainYielding(assembleMapSteps(inputs, cap))
+
+export function* assembleMapSteps(inputs: MapInputs, cap: number): Generator<void, KnowledgeGraph> {
   const all = [...inputs.entries].sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0))
   let entries = all
   let union = unionGraph({ entries, links: inputs.links, junctions: inputs.junctions, taskEdges: inputs.taskEdges })
@@ -186,7 +192,7 @@ export const assembleMap = (inputs: MapInputs, cap = MAP_CAP): KnowledgeGraph =>
   const index = new Map(keys.map((k, i) => [k, i]))
   const loose = new Set(entries.filter((e) => !joined.has(e.slug)).map((e) => index.get(e.slug) as number))
   // An entry kept joined only through a satellite the cap dropped is still drawn in its cluster.
-  const layout = layoutClusters(
+  const layout = yield* layoutClusterSteps(
     keys.map((key) => ({ key, groups: projectsOf.get(key) ?? [] })),
     edges.map((e) => ({ a: index.get(e.source) as number, b: index.get(e.target) as number })),
     loose,
