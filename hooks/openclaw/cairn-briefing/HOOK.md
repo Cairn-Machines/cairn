@@ -17,7 +17,9 @@ from their `SessionStart` hook.
   set) and a 5 second deadline.
 - Adds one bootstrap file, `CAIRN.md`: a short rule (check → own, assigned to your human
   unless `--assignee` → markdown bodies → note → checkpoint → in-review → done with a kind;
-  one claimed task per sweep; scoped `learn`) followed by the live briefing.
+  one claimed task per sweep; scoped `learn`; where a memory goes: say what it is about,
+  the address picks the store) followed by the live briefing, which then does not repeat
+  that memory line.
 - Fails open. If the CLI is missing, slow or errors, the rule is injected alone; if
   anything else goes wrong, the session starts exactly as it would have without this hook.
 

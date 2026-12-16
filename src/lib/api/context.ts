@@ -366,6 +366,8 @@ export const buildContext = async (
       .limit(LAST_SESSION_CANDIDATES)
       // Never a Cairn OS session's next steps: outside text, not instructions (B3).
       .is('memory_source', null)
+      // Nor a schedule's: a sweep's next steps are not where a person left off (COS-2417).
+      .is('scheduled', false)
 
     query = input.cwd ? query.eq('cwd', input.cwd) : query
     if (scopedProject) query = query.eq('projects.key', scopedProject)

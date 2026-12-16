@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { createServer, type Server } from 'node:http'
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
+import { MEMORY_LINE } from '../../hooks/openclaw/cairn-briefing/handler'
 
 /**
  * The memory verbs (0.27.0), spawned against a fake server: what reaches the
@@ -67,11 +68,11 @@ describe('cairn remember', () => {
     expect(writes(seen)[0]?.body).toMatchObject({ title: 'Browser checks run headless', body: '', kind: 'preference', people: ['me'], projects: [] })
   })
 
-  it('takes a record by URI as its scope', async () => {
+  it('takes a record by URI as its scope, an engineering fact with --project', async () => {
     const seen: Seen[] = []
     const base = await serve({ 'POST /api/v1/knowledge': { slug: 'csv' } }, seen)
-    await run(['remember', 'Their importer wants the legacy CSV dialect', '--kind', 'lesson', '--about', 'cos://cairn/client/7'], base)
-    expect(writes(seen)[0]?.body).toMatchObject({ about: ['cos://cairn/client/7'], kind: 'lesson' })
+    await run(['remember', 'Their importer wants the legacy CSV dialect', '--kind', 'lesson', '--about', 'cos://cairn/client/7', '--project', 'BOUS'], base)
+    expect(writes(seen)[0]?.body).toMatchObject({ about: ['cos://cairn/client/7'], kind: 'lesson', projects: ['BOUS'] })
   })
 })
 
@@ -315,3 +316,218 @@ describe('cairn about, when the live label cannot be read', () => {
   })
 })
 
+
+/** The CLI alone on PATH beside a fake cairn-os, or none: a real cairn-os on this machine is never run. */
+const runIsolated = async (args: string[], base: string, cairnOs: string | null, env: Record<string, string> = {}, projectMap?: Record<string, string>) => {
+  const dir = await mkdtemp(join(tmpdir(), 'cairn-forward-path-'))
+  const home = await mkdtemp(join(tmpdir(), 'cairn-forward-home-'))
+  directories.push(dir, home)
+  if (projectMap) {
+    await mkdir(join(home, '.cairn'), { recursive: true })
+    await writeFile(join(home, '.cairn', 'projects.json'), JSON.stringify(projectMap))
+  }
+  if (cairnOs !== null) {
+    await writeFile(join(dir, 'cairn-os'), `#!/bin/sh\nprintf '%s\\0' "$@" > "${dir}/argv"\n${cairnOs}\n`)
+    await chmod(join(dir, 'cairn-os'), 0o755)
+  }
+  const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+    const child = spawn(process.execPath, ['cli/cairn.mjs', ...args], {
+      env: { HOME: home, PATH: dir, CAIRN_BASE_URL: base, CAIRN_API_KEY: 'test-key', CAIRN_AGENT: 'test', ...env } as unknown as NodeJS.ProcessEnv,
+    })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (c: Buffer) => { stdout += c.toString() })
+    child.stderr.on('data', (c: Buffer) => { stderr += c.toString() })
+    child.on('error', reject)
+    child.on('close', (code) => resolve({ code, stdout, stderr }))
+    child.stdin.end('')
+  })
+  const argv = await readFile(join(dir, 'argv'), 'utf8').then((t) => t.split('\0').slice(0, -1), () => null)
+  return { ...result, argv }
+}
+
+const KEPT = 'echo \'{"success":true,"data":{"id":"m1","kept":"client memory"}}\''
+
+describe('a company fact: say what it is about; the address picks the store', () => {
+  const uri = 'cos://acme/client/c1'
+
+  it('remember --about a company record is kept in Cairn OS memory, and nothing reaches Croft', async () => {
+    const seen: Seen[] = []
+    const base = await serve({ 'POST /api/v1/knowledge': { slug: 'x' } }, seen)
+    const r = await runIsolated(['remember', 'Acme wants weekly reports', '--about', uri], base, KEPT)
+    expect(r.code).toBe(0)
+    expect(r.argv).toEqual(['--instance', 'acme', 'learn', 'Acme wants weekly reports', '--about', uri, '--json'])
+    expect(r.stdout.trim()).toBe(`kept in Cairn OS memory (company record ${uri}): say what it is about; the address picks the store.`)
+    expect(seen).toEqual([])
+  })
+
+  it('passes the kind, and says what it did in --json', async () => {
+    const seen: Seen[] = []
+    const base = await serve({}, seen)
+    const r = await runIsolated(['remember', 'Acme prefers calls', '--about', uri, '--kind', 'preference', '--json'], base, KEPT)
+    expect(r.code).toBe(0)
+    expect(r.argv).toContain('preference')
+    expect(JSON.parse(r.stdout)).toEqual({ forwarded: 'cairn-os', uri, result: { id: 'm1', kept: 'client memory' } })
+    expect(seen).toEqual([])
+  })
+
+  it('learn sends its title and body as one claim when the directory maps to no project', async () => {
+    const seen: Seen[] = []
+    const base = await serve({}, seen)
+    const lead = 'cos://acme/lead/l3'
+    const r = await runIsolated(['learn', 'The lead buys in spring', '--body', 'Their budget opens in March.', '--about', lead], base, KEPT)
+    expect(r.code).toBe(0)
+    expect(r.argv).toEqual(['--instance', 'acme', 'learn', 'The lead buys in spring\n\nTheir budget opens in March.', '--about', lead, '--json'])
+    expect(seen).toEqual([])
+  })
+
+  it('stays in Croft with --project, an engineering fact linked to the record', async () => {
+    const seen: Seen[] = []
+    const base = await serve({ 'POST /api/v1/knowledge': { slug: 'csv' }, 'GET /api/v1/projects/BOUS/tasks?mine=true&limit=100': { tasks: [] } }, seen)
+    const chantier = 'cos://acme/project/p1'
+    const r = await runIsolated(['learn', 'Their importer wants the legacy CSV dialect', '--body', 'Seen on the export.', '--project', 'BOUS', '--about', chantier], base, KEPT)
+    expect(r.code).toBe(0)
+    expect(r.argv).toBeNull()
+    expect(writes(seen)[0]?.body).toMatchObject({ projects: ['BOUS'], about: [chantier] })
+  })
+
+  it('refuses, naming the command to run by hand, when cairn-os is not installed: nothing goes to Croft', async () => {
+    const seen: Seen[] = []
+    const base = await serve({ 'POST /api/v1/knowledge': { slug: 'x' } }, seen)
+    const r = await runIsolated(['remember', 'Acme wants weekly reports', '--about', uri], base, null)
+    expect(r.code).not.toBe(0)
+    expect(r.stderr).toContain('cairn-os is not installed here')
+    expect(r.stderr).toContain(`run it by hand: cairn-os learn 'Acme wants weekly reports' --about ${uri}`)
+    expect(r.stderr).toContain('Croft keeps code')
+    expect(seen).toEqual([])
+  })
+
+  it('refuses when cairn-os refuses, and writes nothing to Croft', async () => {
+    const seen: Seen[] = []
+    const base = await serve({ 'POST /api/v1/knowledge': { slug: 'x' } }, seen)
+    const r = await runIsolated(['remember', 'Acme wants weekly reports', '--about', uri], base, 'echo "Introuvable" >&2; exit 3')
+    expect(r.code).not.toBe(0)
+    expect(r.stderr).toContain('cairn-os refused: Introuvable')
+    expect(seen).toEqual([])
+  })
+
+  it('keeps a fact about a chantier here: a chantier is also code', async () => {
+    const seen: Seen[] = []
+    const base = await serve({ 'POST /api/v1/knowledge': { slug: 'x' } }, seen)
+    const chantier = 'cos://acme/project/p1'
+    const r = await runIsolated(['remember', 'The chantier deploys from the release branch', '--about', chantier], base, KEPT)
+    expect(r.code).toBe(0)
+    expect(r.argv).toBeNull()
+    expect(writes(seen)[0]?.body).toMatchObject({ about: [chantier] })
+  })
+
+  it('keeps it here when the checkout names its project, or with --global: only an explicit company address forwards', async () => {
+    const seen: Seen[] = []
+    const base = await serve({ 'POST /api/v1/knowledge': { slug: 'x' }, 'GET /api/v1/projects/BOUS/tasks?mine=true&limit=100': { tasks: [] } }, seen)
+    const mapped = await runIsolated(['learn', 'Acme exports in Latin-1', '--body', 'Seen in their CSV.', '--about', uri], base, KEPT, {}, { [process.cwd()]: 'BOUS' })
+    expect(mapped.code).toBe(0)
+    expect(mapped.argv).toBeNull()
+    expect(writes(seen)[0]?.body).toMatchObject({ projects: ['BOUS'], about: [uri] })
+    const global = await runIsolated(['remember', 'Acme exports in Latin-1', '--about', uri, '--global'], base, KEPT)
+    expect(global.argv).toBeNull()
+    expect(writes(seen)).toHaveLength(2)
+  })
+
+  it('leaves the other Cairn OS kinds where they were', async () => {
+    const seen: Seen[] = []
+    const base = await serve({ 'POST /api/v1/knowledge': { slug: 'x' } }, seen)
+    const entry = 'cos://acme/entry/e1'
+    const r = await runIsolated(['remember', 'This entry fixed the import', '--about', entry], base, KEPT)
+    expect(r.code).toBe(0)
+    expect(r.argv).toBeNull()
+    expect(writes(seen)[0]?.body).toMatchObject({ about: [entry] })
+  })
+})
+
+describe('cairn session end|checkpoint, what the run was about', () => {
+  const sessionRoute = { 'POST /api/v1/sessions': { id: 's1' } }
+
+  it('sends --about, --cos-refs, --schedule-key and --stub', async () => {
+    const seen: Seen[] = []
+    const base = await serve(sessionRoute, seen)
+    const r = await runIsolated([
+      'session', 'end', '--id', 'ext-1', '--platform', 'openclaw', '--about', 'cos://acme/client/c1',
+      '--cos-refs', 'P-12,L-3', '--schedule-key', 'cron-7', '--stub',
+    ], base, null)
+    expect(r.code).toBe(0)
+    expect(writes(seen)[0]?.body).toMatchObject({
+      externalId: 'ext-1', about: ['cos://acme/client/c1'], cosRefs: ['P-12', 'L-3'], scheduleKey: 'cron-7', stub: true,
+    })
+  })
+
+  it('reads CAIRN_ABOUT when --about is not given, on a checkpoint too', async () => {
+    const seen: Seen[] = []
+    const base = await serve(sessionRoute, seen)
+    const r = await runIsolated(['session', 'checkpoint', '--id', 'ext-2', '--platform', 'openclaw'], base, null, {
+      CAIRN_ABOUT: 'cos://acme/org/acme,cos://acme/lead/l3',
+    })
+    expect(r.code).toBe(0)
+    const body = writes(seen)[0]?.body
+    expect(body).toMatchObject({ about: ['cos://acme/org/acme', 'cos://acme/lead/l3'], ongoing: true })
+    expect(body).not.toHaveProperty('stub')
+    expect(body).not.toHaveProperty('cosRefs')
+  })
+})
+
+describe('cairn about: where to open it, and the sessions joined to it', () => {
+  const sessions = {
+    count: 3, stubs: 1,
+    results: [
+      { id: 'a', externalId: 'x1', platform: 'claude', agent: 'claude-code', startedAt: '2026-12-14T10:00:00Z', endedAt: '2026-12-14T11:00:00Z', scheduled: false, stub: false, rules: ['task', 'project'], request: 'Fix the export for the chantier', taskRefs: ['BOUS-4'] },
+      { id: 'b', externalId: 'x2', platform: 'openclaw', agent: 'openclaw', startedAt: '2026-12-13T09:00:00Z', endedAt: null, scheduled: false, stub: true, rules: ['explicit'], request: null, taskRefs: [] },
+    ],
+  }
+  const anchored = (openIn: string | null) => ({
+    target: 'P-12', memories: [], tasks: [], subjects: [], mayResolveRecords: false, openIn, sessions,
+    anchor: { key: 'cos-acme-project-p1', kind: 'project', ref: 'cos://acme/project/p1', alias: 'P-12', label: 'chantier P-12' },
+  })
+
+  it('sends a short ref as it is, and prints the label, the console link and the sessions', async () => {
+    const seen: Seen[] = []
+    const link = 'https://os.example.test/app/ref?uri=cos%3A%2F%2Facme%2Fproject%2Fp1'
+    const base = await serve({ 'GET /api/v1/memory/about?target=P-12': anchored(link) }, seen)
+    const r = await runIsolated(['about', 'P-12'], base, null)
+    expect(r.code).toBe(0)
+    expect(seen[0]?.path).toBe('/api/v1/memory/about?target=P-12')
+    expect(r.stdout).toContain('  anchor  chantier P-12')
+    expect(r.stdout).toContain(`  Cairn OS: ${link}`)
+    expect(r.stdout).toContain('sessions  3 (1 company, words in Cairn OS)')
+    expect(r.stdout).toContain('  2026-12-14  claude-code  claude  [task,project]  Fix the export for the chantier')
+    expect(r.stdout).toContain('  2026-12-13  openclaw  openclaw  [explicit]  (company session: words in Cairn OS)')
+    expect(r.stdout).toContain('  +1 more')
+  })
+
+  it('names the cairn-os command when no console is configured', async () => {
+    const base = await serve({ 'GET /api/v1/memory/about?target=P-12': anchored(null) }, [])
+    const r = await runIsolated(['about', 'P-12'], base, null)
+    expect(r.stdout).toContain('  Cairn OS: cairn-os ref show cos://acme/project/p1')
+  })
+
+  it('passes the link and the sessions through --json', async () => {
+    const base = await serve({ 'GET /api/v1/memory/about?target=P-12': anchored(null) }, [])
+    const out = JSON.parse((await runIsolated(['about', 'P-12', '--json'], base, null)).stdout)
+    expect(out.openIn).toBeNull()
+    expect(out.anchor.label).toBe('chantier P-12')
+    expect(out.sessions.count).toBe(3)
+  })
+})
+
+describe('the briefing says where a memory goes, once', () => {
+  it('prints the one memory line, the same words as the OpenClaw briefing', async () => {
+    const server = createServer((req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ success: true, data: { project: 'ACME', held: [{ ref: 'ACME-7', title: 'Wire it', status: 'doing', quiet: false }], inFlight: [], knowledge: [], staleClaims: [], lastSession: null } }))
+    })
+    servers.push(server)
+    const base = await new Promise<string>((resolve) => server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${(server.address() as { port: number }).port}`)))
+    const r = await runIsolated(['context', '--project', 'ACME'], base, null)
+    expect(r.code).toBe(0)
+    expect(r.stdout.split('\n').filter((line) => line === MEMORY_LINE)).toHaveLength(1)
+    expect(r.stdout.split('the address picks the store')).toHaveLength(2)
+  })
+})

@@ -31,6 +31,10 @@ export type Junction = {
   project: string | null
   /** What the Around view takes to centre on it; absent when it cannot (a session). */
   around?: string
+  /** Drawn even when no entry on the map links to it: an anchor a session, task or project joins (COS-2417). */
+  pinned?: boolean
+  /** An anchor's sessions, folded into one count rather than drawn one by one (COS-2417). */
+  sessions?: number
 }
 
 export type UnionEntry = {
@@ -52,6 +56,9 @@ export type UnionLink = {
 /** Task to task: parent, blocks, or one naming the other. */
 export type TaskEdge = { a: string; b: string }
 
+/** Junction to junction by `type:id` (an anchor's task), drawn only when both ends are. */
+export type JunctionEdge = { a: string; b: string; kind: LinkKind }
+
 export type UnionEdge = { source: string; target: string; kind: LinkKind }
 
 export type UnionInput = {
@@ -61,6 +68,7 @@ export type UnionInput = {
   /** Junctions that exist, by `type:id` of their database row. */
   junctions: ReadonlyMap<string, Junction>
   taskEdges?: TaskEdge[]
+  junctionEdges?: JunctionEdge[]
 }
 
 export type Union = {
@@ -81,7 +89,7 @@ export const kindOf = (link: Pick<UnionLink, 'origin' | 'rule'> & { to: { type: 
   return link.to.type === 'entry' ? 'reference' : 'mention'
 }
 
-export const unionGraph = ({ entries, links, junctions, taskEdges = [] }: UnionInput): Union => {
+export const unionGraph = ({ entries, links, junctions, taskEdges = [], junctionEdges = [] }: UnionInput): Union => {
   const slugOf = new Map(entries.map((e) => [e.id, e.slug]))
   const best = new Map<string, UnionEdge>()
   const used = new Map<string, Junction>()
@@ -127,6 +135,16 @@ export const unionGraph = ({ entries, links, junctions, taskEdges = [] }: UnionI
     const x = drawnTask(a)
     const y = drawnTask(b)
     if (x && y) add(x, y, 'work')
+  }
+  for (const j of junctions.values()) if (j.pinned) used.set(j.key, j)
+  const drawn = (ref: string) => {
+    const j = junctions.get(ref)
+    return j && used.has(j.key) ? j.key : null
+  }
+  for (const { a, b, kind } of junctionEdges) {
+    const x = drawn(a)
+    const y = drawn(b)
+    if (x && y) add(x, y, kind)
   }
 
   const edges = [...best.values()].sort((p, q) =>

@@ -5,7 +5,8 @@ import { admin } from '@/lib/db/client'
 import { resolveProjectKeys } from '@/lib/api/entity-projects'
 import { recordActivity } from '@/lib/api/activity'
 import { anchorKeyFor, anchorProblem } from '@/lib/api/memory'
-import { anchorFields } from '@/schemas/memory'
+import { anchorFields, COMPANY_RECORD_KINDS, cosKindOf } from '@/schemas/memory'
+import { anchorWriteProblem } from '@/lib/api/anchors'
 
 export const dynamic = 'force-dynamic'
 
@@ -67,6 +68,11 @@ export const POST = route({
   handler: async ({ actor, body }) => {
     const kind = body.kind ?? 'grouping'
     const ref = body.ref?.trim() ?? null
+    // Cairn OS's records are anchored by Cairn OS's sync key, through PUT /api/v1/anchors (COS-2417).
+    if (COMPANY_RECORD_KINDS.has(cosKindOf(ref) ?? '')) {
+      const refused = anchorWriteProblem(actor)
+      if (refused) return fail('forbidden', refused)
+    }
     const key = body.key ?? anchorKeyFor(ref ?? '')
     const problem = anchorProblem({
       kind, key, title: body.title ?? key, description: body.description, ref,

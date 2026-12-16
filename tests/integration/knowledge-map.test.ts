@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { pool } from '@/lib/db/client'
 import { knowledgeGraph } from '@/lib/api/knowledge-graph'
 import { packGraph, unpackGraph } from '@/lib/knowledge-map'
+import { memoryGraph } from '@/lib/api/memory-graph'
 
 /**
  * The map against the installed SQL (CAIRN-463): every kind of join is drawn
@@ -129,5 +130,51 @@ describe('the knowledge map (CAIRN-463)', () => {
     expect(slugs.has(s('lesson'))).toBe(false)
     // Referenced by them, but they are not "never written" either.
     expect(graph.missing.some((m) => m.slug === s('mine') || m.slug === s('lesson'))).toBe(false)
+  })
+})
+
+describe('a Cairn OS record on the map (COS-2417)', () => {
+  it('draws an anchor joined only by sessions as one hub, by kind and short ref, its sessions one count', async () => {
+    const before = await knowledgeGraph()
+    const ledger = `map${suffix}`
+    const key = `map-p12-${suffix}`
+    const { rows } = await pool().query(
+      `insert into entities (owner_user_id, key, title, kind, ref, alias)
+       values ($1, $2, 'Never shown on the map', 'project', $3, 'P-12') returning id`,
+      [ownerId, key, `cos://${ledger}/project/p12`],
+    )
+    const entity = rows[0].id as string
+    await pool().query('insert into project_entities (project_id, entity_id) values ($1, $2)', [projectId, entity])
+    for (const n of [1, 2]) {
+      const session = await pool().query(
+        `insert into sessions (owner_user_id, external_id, platform_source, agent_id, started_at, stub)
+         values ($1, $2, 'openclaw', 'openclaw-main', now(), true) returning id`,
+        [ownerId, `map-session-${suffix}-${n}`],
+      )
+      // Two rules for one session still count it once.
+      for (const rule of n === 1 ? ['explicit', 'cos-cli'] : ['explicit']) {
+        await pool().query('insert into session_anchors (session_id, entity_id, rule) values ($1, $2, $3)', [session.rows[0].id, entity, rule])
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 3100))
+    let graph = await knowledgeGraph()
+    for (let i = 0; i < 100 && graph.version === before.version; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      graph = await knowledgeGraph()
+    }
+    const hub = graph.junctions?.find((j) => j.key === `a:${key}`)
+    expect(hub).toMatchObject({ type: 'anchor', label: 'chantier P-12', sessions: 2, project: KEY, around: `cos://${ledger}/project/p12` })
+    expect(graph.junctions?.some((j) => j.key.startsWith(`se:map-session-${suffix}`))).toBe(false)
+    expect(JSON.stringify(packGraph(graph))).not.toContain('Never shown on the map')
+
+    // Around it: the sessions as leaves (stubs by agent and day), a task about it, the bound project.
+    await pool().query("insert into task_anchors (task_id, entity_id) values ($1, $2)", [tasks.three, entity])
+    const around = await memoryGraph(`cos://${ledger}/project/p12`)
+    expect(around.anchor).toMatchObject({ label: 'chantier P-12', sessions: 2, stubs: 2, readIn: 'Cairn OS' })
+    const ids = around.nodes.map((n) => n.id)
+    expect(ids).toEqual(expect.arrayContaining([`se:map-session-${suffix}-1`, `se:map-session-${suffix}-2`, `t:${KEY}-3`, `p:${KEY}`]))
+    expect(around.nodes.find((n) => n.id === `se:map-session-${suffix}-1`)?.label).toMatch(/^openclaw-main · \d{4}-\d{2}-\d{2}$/)
+    expect(around.edges).toContainEqual({ from: `se:map-session-${suffix}-1`, to: `a:${key}`, rel: 'about' })
+    expect(JSON.stringify(around)).not.toContain('Never shown on the map')
   })
 })

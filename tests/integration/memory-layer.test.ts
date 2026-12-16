@@ -133,7 +133,10 @@ describe('the link mirror (096)', () => {
 
 describe('writing a memory', () => {
   it('stores kind, scope and what it is about, and never lists it as global', async () => {
-    const row = await remember(claude, s('lead-export'), 'The lead export needs the legacy CSV dialect', 'Their importer rejects RFC 4180 quoting.', {
+    // About a company record alone: Cairn OS's own key may (C7); a coding key is sent to Cairn OS (COS-2417).
+    await expect(remember(claude, s('lead-export-x'), 'The lead export needs the legacy CSV dialect', 'x', { kind: 'lesson', about: ['cos://cairn/lead/L1'] }))
+      .rejects.toThrow(/^company_fact: /)
+    const row = await remember(cairn, s('lead-export'), 'The lead export needs the legacy CSV dialect', 'Their importer rejects RFC 4180 quoting.', {
       kind: 'lesson', about: ['cos://cairn/lead/L1'],
     })
     expect(row).toMatchObject({ kind: 'lesson', state: 'active', about: ['cos://cairn/lead/L1'] })
@@ -142,9 +145,9 @@ describe('writing a memory', () => {
   })
 
   it('refuses personal data and record data about a record, writing nothing', async () => {
-    await expect(remember(claude, s('bad-1'), 'Write to jane@example.test', 'x', { kind: 'fact', about: ['cos://cairn/lead/L1'] }))
+    await expect(remember(claude, s('bad-1'), 'Write to jane@example.test', 'x', { kind: 'fact', about: ['cos://cairn/lead/L1'] }, [KEY]))
       .rejects.toBeInstanceOf(MemoryRefusal)
-    await expect(remember(claude, s('bad-2'), 'The quote is 4 000 € HT', 'x', { kind: 'fact', about: ['cos://cairn/lead/L1'] }))
+    await expect(remember(claude, s('bad-2'), 'The quote is 4 000 € HT', 'x', { kind: 'fact', about: ['cos://cairn/lead/L1'] }, [KEY]))
       .rejects.toThrow(/Affaires/)
     expect(await getKnowledge('', s('bad-1'))).toBeNull()
   })
@@ -190,7 +193,7 @@ describe('about and the graph', () => {
 
   it('lists the anchors an entry is about, for its page', async () => {
     await pool().query(`insert into entities (owner_user_id, key, title, kind, ref) values ($1, $2, 'Acme', 'organisation', 'cos://cairn/client/A1')`, [ownerId, `acme-${suffix}`])
-    const row = await remember(claude, s('acme-lesson'), 'Acme reviews every deliverable with their CTO', '', { kind: 'lesson', about: [`acme-${suffix}`] })
+    const row = await remember(claude, s('acme-lesson'), 'Acme reviews every deliverable with their CTO', '', { kind: 'lesson', about: [`acme-${suffix}`] }, [KEY])
     expect(await anchorsOf(row!.id)).toEqual([{ key: `acme-${suffix}`, kind: 'organisation', ref: 'cos://cairn/client/A1', title: 'Acme' }])
   })
 
@@ -255,7 +258,7 @@ describe('forgetting', () => {
     const logged = await pool().query(
       `select data from task_activity_events where event = 'memory_forgotten_about' and not (id = any($1::uuid[]))`,
       [before.rows.map((r) => r.id)])
-    expect(logged.rows[0].data).toEqual({ mark: expect.stringMatching(/^[0-9a-f]{16}$/), erased: result.erased.length, anchor: true })
+    expect(logged.rows[0].data).toEqual({ mark: expect.stringMatching(/^[0-9a-f]{16}$/), erased: result.erased.length, anchor: true, stubs: 0 })
   })
 })
 

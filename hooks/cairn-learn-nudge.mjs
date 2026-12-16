@@ -35,14 +35,21 @@ const TAIL_BYTES = 512 * 1024
 
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'apply_patch'])
 const COMMIT = /\bgit\b[^\n]*\bcommit\b/
-/** Run as a command of its own, not quoted by grep or asked for its help. */
-const LEARNED = /(?:^|[\n;&|(]\s*)(?:\w+=\S*\s+)*cairn (?:re)?learn\s+(?!-h\b|--help\b)\S/
+/**
+ * Run as a command of its own, not quoted by grep or asked for its help. A
+ * company fact kept with `cairn-os learn` answers the question too.
+ */
+const LEARNED =
+  /(?:^|[\n;&|(`]\s*)(?:\w+=\S*\s+)*cairn(?:-os)?(?:\s+--instance(?:=|\s+)\S+)?\s+(?:re)?learn\s+(?!-h\b|--help\b)\S/
 
 const REASON =
   'Before you hand back: did this work establish something the next agent should know — ' +
-  'a constraint, a trap, a decision and its reason, or a dead end? If so, record it now: ' +
-  '`cairn learn "<title>" --project <KEY> --body -` (add `--task <ref>` when it came from ' +
-  'one), or `cairn note <ref> "<what failed>" --kind attempt` for a dead end. If nothing ' +
+  'a constraint, a trap, a decision and its reason, or a dead end? If so, record it now. ' +
+  'Say what it is about; the address picks the store. Code or systems: ' +
+  '`cairn learn "<title>" --project <KEY> --body -` (add `--task <ref>` when it came from one). ' +
+  'The company (a client, lead, chantier, subject, member, the organisation): ' +
+  '`cairn-os learn "<claim>" --about cos://…`. A dead end: ' +
+  '`cairn note <ref> "<what failed>" --kind attempt`. If nothing ' +
   'qualifies, stop without saying more. Cairn asks this once per session.'
 
 const readStdin = async () => {
@@ -136,7 +143,7 @@ const turnDidWork = (tail) => {
  * command counts, and only the lines that mention it are parsed.
  */
 const alreadyLearned = (path) =>
-  parseRows(readFileSync(path, 'utf8').split('\n').filter((line) => /cairn (?:re)?learn/.test(line)))
+  parseRows(readFileSync(path, 'utf8').split('\n').filter((line) => /cairn[^\n]*learn/.test(line)))
     .flatMap(actionsOf)
     .some((a) => a.command && LEARNED.test(a.command))
 

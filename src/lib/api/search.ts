@@ -475,6 +475,20 @@ const asMemoryHits = async (rows: SearchAllRow[]): Promise<SearchAllRow[]> => {
   })
 }
 
+/**
+ * Scheduled runs are left out of what a search recalls (COS-2417): a sweep or
+ * a heartbeat that matched a word is never the answer to "has this been done".
+ */
+const withoutScheduled = async (rows: SearchAllRow[]): Promise<SearchAllRow[]> => {
+  const ids = rows.filter((r) => r.kind === 'session').map((r) => r.id)
+  if (ids.length === 0) return rows
+  const { rows: scheduled } = await pool().query<{ id: string }>(
+    'select id from sessions where id = any($1::uuid[]) and scheduled', [ids])
+  if (scheduled.length === 0) return rows
+  const drop = new Set(scheduled.map((s) => s.id))
+  return rows.filter((r) => r.kind !== 'session' || !drop.has(r.id))
+}
+
 export const searchAll = async (
   userId: string,
   q: string,
@@ -492,7 +506,7 @@ export const searchAll = async (
 
   if (error) throw new Error(error.message)
 
-  const rows = await asMemoryHits((data ?? []) as SearchAllRow[])
+  const rows = await withoutScheduled(await asMemoryHits((data ?? []) as SearchAllRow[]))
 
   // The task an address names, first, and never twice: the full-text pass can
   // also find it legitimately, by title.

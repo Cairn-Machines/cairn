@@ -14,6 +14,7 @@ import { liveProjectKey } from '@/lib/api/project-keys'
 import { COUNTED, RECALL_WINDOW_DAYS, recallCounts, unusedKnowledge, unusedWindow } from '@/lib/api/knowledge-use'
 import { MemoryRefusal, prepareMemory } from '@/lib/api/memory'
 import { MEMORY_KINDS, MEMORY_STATES } from '@/schemas/memory'
+import { backfillReadProblem, companyKnowledge } from '@/lib/api/anchors'
 
 export const dynamic = 'force-dynamic'
 
@@ -29,6 +30,9 @@ const listQuery = z.object({
   kind: z.enum(MEMORY_KINDS).optional(),
   /** Which state to list; active unless asked. */
   state: z.enum(MEMORY_STATES).optional(),
+  /** Instead of a list: what touches a company record, for Cairn OS's backfill (COS-2417). Cairn OS keys only. */
+  company: z.enum(['1', 'true']).optional(),
+  since: z.string().datetime({ offset: true }).optional(),
 })
 
 /**
@@ -42,6 +46,13 @@ export const GET = route({
     if (!parsed.success) return fail('validation_failed', 'Bad filters.', { issues: parsed.error.issues })
 
     const { entity, label, superseded, limit, unused, kind, state } = parsed.data
+
+    if (parsed.data.company) {
+      const refused = backfillReadProblem(actor)
+      if (refused) return fail('forbidden', `company=1: ${refused}`)
+      const results = await companyKnowledge({ since: parsed.data.since, limit })
+      return ok({ count: results.length, results })
+    }
 
     if (unused !== undefined) {
       const [results, window] = await Promise.all([unusedKnowledge(unused, limit), unusedWindow(unused)])

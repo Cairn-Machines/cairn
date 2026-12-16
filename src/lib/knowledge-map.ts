@@ -1,6 +1,6 @@
 import type { GraphJunction, GraphNode, KnowledgeGraph, MissingNode } from '@/lib/api/knowledge-graph'
 import { GLOBAL, drain, drainYielding, layoutClusterSteps } from '@/lib/graph-cluster'
-import { LINK_KINDS, islandsOver, unionGraph, type Junction, type LinkKind, type TaskEdge, type UnionLink } from '@/lib/knowledge-union'
+import { LINK_KINDS, islandsOver, unionGraph, type Junction, type JunctionEdge, type LinkKind, type TaskEdge, type UnionLink } from '@/lib/knowledge-union'
 
 /**
  * The whole map from what the store holds (CAIRN-463): the union of links,
@@ -23,6 +23,7 @@ export type MapInputs = {
   links: UnionLink[]
   junctions: ReadonlyMap<string, Junction>
   taskEdges: TaskEdge[]
+  junctionEdges?: JunctionEdge[]
   /** A reference to nothing, by the slug it names: who points at it. */
   missing: ReadonlyMap<string, string[]>
   entities: { key: string; title: string }[]
@@ -45,6 +46,7 @@ const slim = (j: Junction, degree: number, at: { x: number; y: number; h: number
     label: keyed && j.around && j.label.startsWith(`${j.around} · `) ? j.label.slice(j.around.length + 3) : j.label,
     ...(j.type === 'task' ? {} : { project: j.project }),
     ...(!keyed && j.around ? { around: j.around } : {}),
+    ...(j.sessions ? { sessions: j.sessions } : {}),
     degree,
     ...at,
   }
@@ -119,7 +121,7 @@ export const assembleMapYielding = (inputs: MapInputs, cap = MAP_CAP): Promise<K
 export function* assembleMapSteps(inputs: MapInputs, cap: number): Generator<void, KnowledgeGraph> {
   const all = [...inputs.entries].sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0))
   let entries = all
-  let union = unionGraph({ entries, links: inputs.links, junctions: inputs.junctions, taskEdges: inputs.taskEdges })
+  let union = unionGraph({ entries, links: inputs.links, junctions: inputs.junctions, taskEdges: inputs.taskEdges, junctionEdges: inputs.junctionEdges })
   let truncated = false
 
   if (entries.length + union.junctions.length > cap) {
@@ -130,7 +132,7 @@ export function* assembleMapSteps(inputs: MapInputs, cap: number): Generator<voi
         .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || (a.slug < b.slug ? -1 : 1))
         .slice(0, Math.floor(cap * 0.75))
         .sort((a, b) => (a.slug < b.slug ? -1 : 1))
-      union = unionGraph({ entries, links: inputs.links, junctions: inputs.junctions, taskEdges: inputs.taskEdges })
+      union = unionGraph({ entries, links: inputs.links, junctions: inputs.junctions, taskEdges: inputs.taskEdges, junctionEdges: inputs.junctionEdges })
     }
   }
 

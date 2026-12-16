@@ -29,6 +29,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -36,6 +37,7 @@ import {
 import { homedir, tmpdir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { fileURLToPath } from 'node:url'
 
 const CLI = process.env.CAIRN_CLI ?? 'cairn'
 /** The claude backend's model; the codex backend has its own, below. */
@@ -58,7 +60,21 @@ const MAX_DIGEST_CHARS = 24_000
  * another to stay out of its runs.
  */
 const SUMMARISER_FLAGS = ['CAIRN_SUMMARISER', 'QUARRY_SUMMARISER', 'AGENT_MEMORY_SUMMARISER']
-if (SUMMARISER_FLAGS.some((name) => process.env[name] === '1')) process.exit(0)
+
+/**
+ * Run as a hook or a sweep, not imported: the tests and scripts/sessions-prune.mjs
+ * import the classifiers below, and an import must never read stdin or post.
+ */
+const INVOKED = (() => {
+  const main = process.argv[1] ?? ''
+  if (/cairn-session-end(?:\.mjs)?$/.test(main)) return true
+  try {
+    return realpathSync(main) === realpathSync(fileURLToPath(import.meta.url))
+  } catch {
+    return false
+  }
+})()
+if (INVOKED && SUMMARISER_FLAGS.some((name) => process.env[name] === '1')) process.exit(0)
 
 const DRY_RUN = process.argv.includes('--dry-run')
 
@@ -270,6 +286,234 @@ const humanText = (raw) => {
   return raw.includes('<command-name>') ? commandArgs(raw) : null
 }
 
+/**
+ * Machine-local settings, in ~/.cairn/config.json (CAIRN_CONFIG names another
+ * file): which schedules are machinery, which script is an extractor, and
+ * which prompts are a schedule talking (COS-2417). Absent or unreadable is
+ * empty: the built-in patterns need no setting.
+ */
+const strings = (value) =>
+  Array.isArray(value) ? value.filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim()) : []
+const EMPTY_CONFIG = { skipSchedules: [], extractorScripts: [], scheduledPrompts: [] }
+export const readHookConfig = (path) => {
+  const override = (process.env.CAIRN_CONFIG ?? '').trim()
+  const file = path ?? (override && isAbsolute(override) ? override : join(homedir(), '.cairn', 'config.json'))
+  try {
+    const config = JSON.parse(readFileSync(file, 'utf8')) ?? {}
+    return {
+      skipSchedules: strings(config.skipSchedules).map((id) => id.toLowerCase()),
+      extractorScripts: strings(config.extractorScripts),
+      scheduledPrompts: strings(config.scheduledPrompts),
+    }
+  } catch {
+    return EMPTY_CONFIG
+  }
+}
+
+/**
+ * What a turn asked, machinery included: OpenClaw's request after its context
+ * block, else the turn without its wrapper. The classifiers below read this;
+ * `humanText` decides what is a person.
+ */
+const requestText = (raw) => {
+  const text = unwrap(raw)
+  return (openclawRequest(text) ?? text).trim()
+}
+
+const CRON_ID = /^\[cron:([0-9a-f-]{8,})/i
+const cronIdOf = (raw) => (CRON_ID.exec(raw) ?? CRON_ID.exec(requestText(raw)))?.[1]?.toLowerCase() ?? null
+
+/**
+ * A run that writes memory out of other sessions: OpenClaw's memory-extraction
+ * cron (222 rows in a month, its only "work" the memory file) and any
+ * summariser prompt in other words. Read on scheduled runs only: a person who
+ * asks for a summary is a session.
+ */
+const EXTRACTION_PROMPTS = [
+  SUMMARISER_PROMPT,
+  /\bsummari[sz](?:e|ed|es|ing)\b.{0,80}\b(?:transcripts?|conversations?|sessions?)\b/i,
+  /\bwrite (?:one|an?|a single)\b.{0,60}\bmemory (?:entry|entries|note)\b/i,
+  /\bmemory[- ](?:auto[- ])?extract(?:ion|or)?\b/i,
+  /\bextract(?:s|ed|ing)?\b.{0,40}\b(?:memor(?:y|ies)|durable facts|facts|learnings|lessons)\b/i,
+  /r[ée]sum(?:e|é|ée|ez|er)(?=[\s.,;:!?]|$).{0,60}\b(?:transcriptions?|conversations?|sessions?)\b/i,
+  /\bextrai(?:s|t|re|ts|ez)\b.{0,40}(?:souvenirs?|m[ée]moires?|faits durables|le[çc]ons)/i,
+  /(?:[ée]cri(?:s|re|vez)|r[ée]dige[rz]?)\b.{0,40}entr[ée]es? de m[ée]moire/i,
+]
+export const isExtractionPrompt = (text) => {
+  const asked = requestText(String(text ?? ''))
+  return Boolean(asked) && EXTRACTION_PROMPTS.some((re) => re.test(asked))
+}
+
+/**
+ * A heartbeat, in any language: OpenClaw's own (its heartbeat context block,
+ * its standing instruction, HEARTBEAT.md) and a hand-written one such as a
+ * French « Battement horaire », which ran 389 times unflagged. Anchored at the
+ * start, after an optional [tag]: "heartbeat" inside a person's request is not
+ * one. `scheduledPrompts` adds a machine's own (regex sources or prefixes).
+ */
+const HEARTBEAT_CONTEXT = /^OpenClaw heartbeat context\b/i
+const HEARTBEAT_PROMPTS = [
+  /^(?:\[[^\]]*\]\s*)?(?:hourly |scheduled )?heartbeat(?:\s+(?:check|run|poll|tick|ping))?\s*(?:[:.!—–-]|$)/i,
+  /^Follow the heartbeat monitor/i,
+  /\bread HEARTBEAT\.md\b/i,
+  /^(?:\[[^\]]*\]\s*)?(?:battement (?:horaire|de c(?:œ|oe)ur)|v[ée]rification horaire|pouls horaire)/i,
+]
+const promptTests = (sources) =>
+  sources.map((source) => {
+    let re = null
+    try {
+      re = new RegExp(source, 'i')
+    } catch { /* a plain prefix */ }
+    return (text) => text.toLowerCase().startsWith(source.toLowerCase()) || Boolean(re?.test(text))
+  })
+export const isHeartbeat = (text, config = EMPTY_CONFIG) => {
+  const raw = String(text ?? '').trim()
+  if (!raw) return false
+  if (HEARTBEAT_CONTEXT.test(unwrap(raw))) return true
+  const asked = requestText(raw)
+  return (
+    HEARTBEAT_PROMPTS.some((re) => re.test(asked)) ||
+    promptTests(config.scheduledPrompts ?? []).some((test) => test(asked))
+  )
+}
+
+/**
+ * The records a session acted on through Cairn OS: short refs and cos://
+ * addresses in the arguments of a `cairn-os` command it ran. A quoted phrase
+ * is a claim's words, not a target, so refs inside one do not count; neither
+ * does anything the agent or its summary only wrote.
+ */
+const COS_COMMAND = /(?:^|[\s/("'`])cairn-os(?:\.mjs)?\s+(.*)$/
+const COS_SHORT = /(?<![\w-])([PLCRM]-\d{1,9})(?![\w-])/g
+const COS_URI = /cos:\/\/[^\s'"`,;)\\]+/g
+const QUOTED_PHRASE = /(['"])(?:(?!\1)[^\n])*\s(?:(?!\1)[^\n])*\1/g
+export const cosRefsIn = (commands) => {
+  const refs = new Set()
+  for (const command of commands ?? []) {
+    if (typeof command !== 'string' || !command.includes('cairn-os')) continue
+    for (const part of command.split(/\\n|\n|;|&&|\|\|?/)) {
+      const args = COS_COMMAND.exec(part)?.[1]
+      if (!args) continue
+      for (const m of args.matchAll(COS_URI)) refs.add(m[0])
+      for (const m of args.replace(QUOTED_PHRASE, ' ').matchAll(COS_SHORT)) refs.add(m[1])
+    }
+  }
+  return [...refs].slice(0, 50)
+}
+
+/** CAIRN_ABOUT: cos:// addresses or anchor keys, comma or space separated. */
+export const aboutFrom = (value) =>
+  [...new Set(String(value ?? '').split(/[\s,]+/).filter((s) => s.length >= 2 && s.length <= 420))].slice(0, 20)
+
+/**
+ * Evidence that a scheduled run did something: a Croft write in the CLI's
+ * log, a file edited (an edit tool, a patch, a script's edit()/write(), a
+ * shell redirect), or a message sent to a person. Paths a run only read do
+ * not count: a heartbeat reads files every hour.
+ */
+const EDIT_TOOLS = /^(?:Edit|Write|MultiEdit|NotebookEdit|apply_patch|str_replace_based_edit_tool|(?:mcp__[\w-]+__)?(?:edit|write|create)_file)$/i
+const PATCH_FILE = /\*\*\* (?:Add|Update|Delete) File: ([^\n\\"]+)/g
+const SHELL_WRITE = /(?:^|[^<>&=\w-])>>?\s*['"]?((?:~|\.{1,2})?\/?[\w.@~-]+(?:\/[\w.@~-]+)*\.[A-Za-z0-9]{1,8})\b|\btee\s+(?:-a\s+)?['"]?([\w./@~-]+\.[A-Za-z0-9]{1,8})\b/g
+const NOT_WRITTEN = /^\/dev\/|(?:^|\/)tmp\//
+export const editedPathsIn = (text) => {
+  const paths = []
+  for (const m of String(text ?? '').matchAll(PATCH_FILE)) paths.push(m[1].trim())
+  for (const m of String(text ?? '').matchAll(SHELL_WRITE)) {
+    const path = m[1] ?? m[2]
+    if (path && !NOT_WRITTEN.test(path)) paths.push(path)
+  }
+  return paths
+}
+// Conservative on purpose: a delivered message, not a read of a channel.
+const MESSAGE_TOOLS = /^(?:message|send_message|sessions_send|mcp__[\w-]*(?:discord|slack|telegram|whatsapp|signal|gmail|mail)[\w-]*__(?:send|reply|post)\w*)$/i
+const MESSAGE_ACTIONS = /^(?:send|reply|post|broadcast|thread-reply)/i
+const MESSAGE_COMMANDS = [
+  /\bgws\s+gmail\s+(?:\+(?:send|reply|reply-all|forward)\b|users\s+(?:messages|drafts)\s+send\b)/,
+  /\bcal-discord\s+(?:post|send|reply)\b/,
+  /\bopenclaw\s+message\s+send\b/,
+]
+export const sendsMessage = (name, input) => {
+  if (typeof name !== 'string' || !MESSAGE_TOOLS.test(name)) return false
+  const action = input && typeof input === 'object' ? input.action : undefined
+  return typeof action !== 'string' || MESSAGE_ACTIONS.test(action)
+}
+export const messagesInCommand = (command) =>
+  typeof command === 'string' && MESSAGE_COMMANDS.some((re) => re.test(command))
+
+export const hasEvidenceOfWork = (t, acted) =>
+  Boolean(acted && acted.size > 0) ||
+  (t.edited?.size ?? 0) > 0 ||
+  Boolean(t.messaged) ||
+  // A run that acted on company records through cairn-os, or worked a task, did something.
+  cosRefsIn(t.commands).length > 0 ||
+  (t.refs?.size ?? 0) > 0
+
+/**
+ * The schedule a scheduled run belongs to: its cron id, else a hash of its
+ * prompt with the clock taken out, so the hourly runs of one heartbeat share
+ * a key. The server keeps one row per key per day.
+ */
+const CLOCK_WORDS = /\b(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|january|february|march|april|may|june|july|august|september|october|november|december|lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche|janvier|f[ée]vrier|mars|avril|mai|juin|juillet|ao[ûu]t|septembre|octobre|novembre|d[ée]cembre)\b/g
+export const normaliseRequest = (text) =>
+  requestText(String(text ?? ''))
+    .toLowerCase()
+    .replace(/\d{4}-\d{2}-\d{2}(?:[t ]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?z?)?/g, ' ')
+    .replace(/\d{1,2}[:h]\d{2}(?::\d{2})?\s*(?:[ap]\.?m\.?)?/g, ' ')
+    .replace(CLOCK_WORDS, ' ')
+    // Other numbers stay: "check ticket 12" and "check ticket 99" are two schedules.
+    .replace(/\s+/g, ' ')
+    .trim()
+export const scheduleKeyFor = (t) => {
+  if (!t.scheduled && !t.heartbeat) return null
+  const cron = [...(t.cronIds ?? [])][0]
+  if (cron) return cron
+  const asked = normaliseRequest(t.requests?.[0] ?? '')
+  return asked ? `p-${createHash('sha256').update(asked).digest('hex').slice(0, 16)}` : null
+}
+
+/** What people typed, without the heartbeat prompts a runtime injects into the same session. */
+export const humanPromptsOf = (t, config = EMPTY_CONFIG) =>
+  (t.prompts ?? []).filter((prompt) => !isHeartbeat(prompt, config))
+
+const isExtractorFile = (path, scripts) =>
+  scripts.some((script) => path === script || path.endsWith(`/${script}`) || script.endsWith(`/${path}`))
+
+/**
+ * Why a run is not recorded, or null. Machinery first (a listed schedule, an
+ * extractor, an extraction prompt): never a session whatever it touched, since
+ * an extraction run edits its memory file by design. Then a scheduled or
+ * heartbeat run with no evidence of work.
+ */
+export const skipReason = (t, { config = EMPTY_CONFIG, acted = null } = {}) => {
+  // A person spoke: never skipped, whatever else ran in the session.
+  if (humanPromptsOf(t, config).length > 0) return null
+  if ([...(t.cronIds ?? [])].some((id) => config.skipSchedules.includes(id))) return 'skip-schedule'
+  const files = [...(t.files ?? [])]
+  if (config.extractorScripts.length && files.length && files.every((f) => isExtractorFile(f, config.extractorScripts))) {
+    return 'extractor'
+  }
+  const scheduled = t.scheduled || t.heartbeat
+  if (scheduled && isExtractionPrompt(t.requests?.[0] ?? '')) return 'extraction'
+  if (scheduled && !hasEvidenceOfWork(t, acted)) return t.heartbeat ? 'heartbeat' : 'no-work'
+  return null
+}
+
+const noteTurn = (out, raw) => {
+  if (raw.startsWith('<') || raw.includes('<system-reminder>')) return
+  if (out.requests.length < 20) out.requests.push(requestText(raw).slice(0, 2000))
+  const cron = cronIdOf(raw)
+  if (cron) out.cronIds.add(cron)
+  if (HEARTBEAT_CONTEXT.test(unwrap(raw))) out.heartbeat = true
+}
+const noteEdited = (out, path) => {
+  if (typeof path === 'string' && path && !IGNORED.test(path)) out.edited.add(path)
+}
+const noteCommand = (out, command) => {
+  if (out.commands.length < 2000) out.commands.push(command.slice(0, 4000))
+  for (const path of editedPathsIn(command)) noteEdited(out, path)
+  if (messagesInCommand(command)) out.messaged = true
+}
+
 const parseTranscript = async (path) => {
   const out = {
     cwd: null,
@@ -284,6 +528,15 @@ const parseTranscript = async (path) => {
     actedOn: new Set(),
     toolCalls: 0,
     assistantText: [],
+    // The machinery half (COS-2417): what each turn asked, person or not, its
+    // cron, whether a heartbeat started it, what it edited or sent, and the
+    // commands it ran (for cairn-os refs).
+    requests: [],
+    cronIds: new Set(),
+    heartbeat: false,
+    edited: new Set(),
+    messaged: false,
+    commands: [],
   }
   let spoke = false
 
@@ -313,6 +566,7 @@ const parseTranscript = async (path) => {
       const raw = textOf(content).trim()
       if (!raw) continue
       if (isScheduled(raw)) out.scheduled = true
+      noteTurn(out, raw)
       const text = humanText(raw)
       // Before any person spoke, not merely first: a SessionStart hook's
       // output can land ahead of the prompt.
@@ -356,10 +610,17 @@ const parseTranscript = async (path) => {
       // without reading it, a code-mode session linked to no task (CAIRN-463).
       // Only its shell calls are read as commands, never the JavaScript.
       const script = block.name === 'REPL' && typeof input.code === 'string' ? input.code : ''
-      for (const path of scriptWritesIn(script)) out.files.add(path)
+      for (const path of scriptWritesIn(script)) {
+        out.files.add(path)
+        noteEdited(out, path)
+      }
+      if (EDIT_TOOLS.test(block.name ?? '')) for (const key of PATH_KEYS) noteEdited(out, input[key])
+      if (sendsMessage(block.name, input)) out.messaged = true
+      if (block.name === 'heartbeat_respond') out.heartbeat = true
       const ran = [input.command, ...shellCallsIn(script)]
       for (const command of ran) {
         if (typeof command !== 'string') continue
+        noteCommand(out, command)
         for (const m of command.matchAll(TASK_REF)) out.refs.add(m[0])
         for (const m of command.matchAll(SHELL_PATH)) out.files.add(m[1])
 
@@ -403,6 +664,15 @@ const parseCodexRollout = async (path) => {
     actedOn: new Set(),
     toolCalls: 0,
     assistantText: [],
+    // The machinery half (COS-2417): what each turn asked, person or not, its
+    // cron, whether a heartbeat started it, what it edited or sent, and the
+    // commands it ran (for cairn-os refs).
+    requests: [],
+    cronIds: new Set(),
+    heartbeat: false,
+    edited: new Set(),
+    messaged: false,
+    commands: [],
   }
   let spoke = false
 
@@ -436,6 +706,7 @@ const parseCodexRollout = async (path) => {
       const text = codexText(p.content).trim()
       if (p.role === 'user' && text) {
         if (isScheduled(text)) out.scheduled = true
+        noteTurn(out, text)
         const human = humanText(text)
         const summariser = SUMMARISER_PROMPT.test(unwrap(text))
         if (!spoke && summariser) out.summariser = true
@@ -462,6 +733,23 @@ const parseCodexRollout = async (path) => {
       const input =
         typeof p.input === 'string' ? p.input : typeof p.arguments === 'string' ? p.arguments : ''
       if (!input) continue
+      const name = typeof p.name === 'string' ? p.name : ''
+      let args = null
+      try {
+        args = JSON.parse(input)
+      } catch { /* a JavaScript snippet, or a patch */ }
+      if (name === 'heartbeat_respond') out.heartbeat = true
+      if (sendsMessage(name, args)) out.messaged = true
+      if (EDIT_TOOLS.test(name)) for (const key of PATH_KEYS) noteEdited(out, args?.[key])
+      for (const path of editedPathsIn(input)) noteEdited(out, path)
+      const command = typeof args?.cmd === 'string'
+        ? args.cmd
+        : typeof args?.command === 'string'
+          ? args.command
+          : Array.isArray(args?.command)
+            ? args.command.filter((a) => typeof a === 'string').join(' ')
+            : args ? null : input
+      if (command) noteCommand(out, command)
       for (const m of input.matchAll(TASK_REF)) out.refs.add(m[0])
       for (const m of input.matchAll(SHELL_PATH)) out.files.add(m[1])
       for (const part of input.split(/\\n|\n/)) {
@@ -1265,6 +1553,16 @@ const DEBUG = process.env.CAIRN_HOOK_DEBUG === '1'
 /** The CLI's "several instances, and nothing says which" (cli/cairn.mjs). */
 const UNDECIDED_EXIT = 10
 const SESSION_CLOSED_EXIT = 11
+const USAGE_EXIT = 2
+const ANCHOR_FLAGS = new Set(['--about', '--cos-refs', '--schedule-key', '--stub'])
+const withoutAnchorFlags = (args) => {
+  const out = []
+  for (let i = 0; i < args.length; i += 1) {
+    if (!ANCHOR_FLAGS.has(args[i])) out.push(args[i])
+    else if (args[i] !== '--stub') i += 1
+  }
+  return out
+}
 const UNROUTED_DIR = join(homedir(), '.cairn', 'unrouted')
 
 /**
@@ -1371,6 +1669,24 @@ const record = async (payload, opts = {}) => {
   const t = await parse(transcriptPath).catch(() => null)
   if (!t) return
 
+  // Read from the run itself (COS-2417): a heartbeat is a schedule whatever it
+  // says, and a scheduled run is a session only with evidence of work.
+  const config = readHookConfig()
+  // Per turn: a heartbeat turn injected into a person's conversation does not make the
+  // conversation a heartbeat, and a session where anyone spoke is never a schedule's.
+  const personSpoke = humanPromptsOf(t, config).length > 0
+  t.heartbeat = !personSpoke && (t.heartbeat || isHeartbeat(t.requests[0] ?? '', config))
+  t.scheduled = !personSpoke && t.scheduled
+  const scheduled = t.scheduled || t.heartbeat
+  const actedCwd = payload.cwd ?? t.cwd ?? process.cwd()
+  const acted = actedFromBreadcrumbs({ startedAt: t.startedAt, endedAt: t.endedAt, cwd: actedCwd, sessionId })
+  const skip = t.summariser && t.prompts.length === 0 ? 'summariser' : skipReason(t, { config, acted })
+  // A retry is somebody else's run: what it was about travels with it.
+  const about = opts.retry ? (opts.about ?? []) : aboutFrom(process.env.CAIRN_ABOUT)
+  const stub = opts.retry ? Boolean(opts.stub) : process.env.CAIRN_STUB === '1'
+  const cosRefs = cosRefsIn(t.commands)
+  const scheduleKey = scheduleKeyFor({ ...t, scheduled })
+
   // `--dry-run <path>` parses and reports, writing nothing. Without it the
   // only way to find out whether a runtime's transcript is being read was to
   // end a session and go looking for a row that might never appear -- which is
@@ -1390,6 +1706,13 @@ const record = async (payload, opts = {}) => {
           refs: [...chooseRefs(t, payload.cwd ?? t.cwd, sessionId)].slice(0, 12),
           refsFrom: refSource(t, payload.cwd ?? t.cwd, sessionId),
           summariser: t.summariser,
+          scheduled,
+          heartbeat: t.heartbeat,
+          scheduleKey,
+          about,
+          cosRefs,
+          evidence: hasEvidenceOfWork(t, acted),
+          skip,
           firstPrompt: t.prompts[0]?.slice(0, 120) ?? null,
           request: requestFrom(t)?.slice(0, 120) ?? null,
         },
@@ -1405,6 +1728,9 @@ const record = async (payload, opts = {}) => {
   // person who later resumed it is a real session, and is kept: their turns
   // are prompts, and the summariser's prompt is not.
   if (t.summariser && t.prompts.length === 0) return { sessionId, skipped: 'summariser' }
+  // Machinery, and scheduled runs that did nothing: an extraction cron, a
+  // listed schedule, a heartbeat or a NO_REPLY check that only read files.
+  if (skip) return { sessionId, skipped: skip }
 
   // Nothing happened. A row saying so is noise in every later search.
   //
@@ -1412,12 +1738,15 @@ const record = async (payload, opts = {}) => {
   // finds nothing to do and answers HEARTBEAT_OK, which is several tool calls
   // and no session anybody will ever want to read. Something a person asked
   // for, a file touched, or a task worked — one of those has to be true.
-  if (t.prompts.length === 0 && t.files.size === 0 && t.refs.size === 0) return
+  const evidence = hasEvidenceOfWork(t, acted)
+  if (t.prompts.length === 0 && t.files.size === 0 && t.refs.size === 0 && !evidence) return
   // Every answer the no-op token, and nothing touched: a heartbeat or an idle
   // scheduled check, however its request read (CAIRN-355).
   if (
+    !personSpoke &&
     t.files.size === 0 &&
     t.refs.size === 0 &&
+    !evidence &&
     t.assistantText.length > 0 &&
     t.assistantText.every((reply) => NOOP_REPLY.test(reply.trim()))
   ) {
@@ -1449,6 +1778,8 @@ const record = async (payload, opts = {}) => {
       cwd: cwd ?? null,
       platform,
       agent: agent ?? null,
+      about,
+      stub,
       // A retry must not end a session that is still open.
       ongoing: Boolean(opts.ongoing),
       firstAt: e?.firstAt ?? Date.now(),
@@ -1466,7 +1797,7 @@ const record = async (payload, opts = {}) => {
   }
   if (opts.retry && !outcome.summary) return { sessionId }
 
-  const args = [
+  let args = [
     'session',
     opts.ongoing ? 'checkpoint' : 'end',
     '--id',
@@ -1493,7 +1824,12 @@ const record = async (payload, opts = {}) => {
   // Said by the only party that can still see it. The prompt is deliberately
   // not stored as the request — it made every headline unreadable — so without
   // this the row arrives with nothing to classify it by.
-  if (t.scheduled) args.push('--scheduled')
+  if (scheduled) args.push('--scheduled')
+  if (scheduleKey) args.push('--schedule-key', scheduleKey)
+  if (about.length) args.push('--about', about.join(','))
+  if (cosRefs.length) args.push('--cos-refs', cosRefs.join(','))
+  // The server decides stubs from the anchors; this only forwards a caller's say-so.
+  if (stub) args.push('--stub')
   for (const [key, flag] of [
     ['learned', '--learned'],
     ['completed', '--completed'],
@@ -1502,7 +1838,13 @@ const record = async (payload, opts = {}) => {
     if (summary[key]) args.push(flag, String(summary[key]).slice(0, 8000))
   }
 
-  const code = await post(args, { platform, agent })
+  let code = await post(args, { platform, agent })
+  // A CLI older than these flags refuses them (exit 2) and writes nothing:
+  // the row without them beats no row.
+  if (code === USAGE_EXIT && args.some((a) => ANCHOR_FLAGS.has(a))) {
+    args = withoutAnchorFlags(args)
+    code = await post(args, { platform, agent })
+  }
   if (code === UNDECIDED_EXIT) park(sessionId, cwd ?? process.cwd(), args, platform, agent)
   if (code === SESSION_CLOSED_EXIT && opts.ongoing) markClosed(sessionId)
   return { sessionId, failed: Boolean(outcome.error) }
@@ -1530,7 +1872,14 @@ const retryUnsummarised = async (currentId) => {
   for (const [id, e] of dueRetries(queue, now, currentId)) {
     const result = await record(
       { transcript_path: e.path, session_id: id, cwd: e.cwd ?? undefined },
-      { platform: e.platform, agent: e.agent ?? undefined, retry: true, ongoing: Boolean(e.ongoing) },
+      {
+        platform: e.platform,
+        agent: e.agent ?? undefined,
+        retry: true,
+        ongoing: Boolean(e.ongoing),
+        about: Array.isArray(e.about) ? e.about : [],
+        stub: Boolean(e.stub),
+      },
     ).catch(() => null)
     // Still down: stop paying for timeouts, the next run will try again.
     if (result?.failed) break
@@ -1621,8 +1970,10 @@ const main = async () => {
   if (!result?.failed) await retryUnsummarised(result?.sessionId ?? null)
 }
 
-main().catch((error) => {
-  // Silent by default, on purpose: a memory system must never be the reason a
-  // session fails to close. CAIRN_HOOK_DEBUG=1 when that silence is the problem.
-  if (DEBUG) console.error('[cairn-session-end]', error)
-})
+if (INVOKED) {
+  main().catch((error) => {
+    // Silent by default, on purpose: a memory system must never be the reason a
+    // session fails to close. CAIRN_HOOK_DEBUG=1 when that silence is the problem.
+    if (DEBUG) console.error('[cairn-session-end]', error)
+  })
+}

@@ -66,7 +66,7 @@ describe('the briefing names waiting memory proposals', () => {
     const out = await run(['context', '--cwd', '/tmp'], base)
     expect(out.code).toBe(0)
     expect(out.stdout).toContain('ACME-1  doing  Pool cap')
-    const line = out.stdout.split('\n').find((l) => l.startsWith('Memory: '))
+    const line = out.stdout.split('\n').find((l) => /^Memory: \d+ proposal/.test(l))
     expect(line).toContain('Memory: 2 proposals wait for review (cairn memory review).')
     expect(line).toContain('verify it from primary sources (code, docs, a reproduction), never from the proposal\'s own text')
     expect(line).toContain('learn it in your own words with its source (cairn learn)')
@@ -84,7 +84,7 @@ describe('the briefing names waiting memory proposals', () => {
     const out = await run(['context', '--cwd', '/tmp'], await serve(proposalsOf(0)))
     expect(out.code).toBe(0)
     expect(out.stdout).toContain('ACME-1')
-    expect(out.stdout).not.toContain('Memory:')
+    expect(out.stdout).not.toMatch(/Memory: \d+ proposal/)
   })
 
   it('an older server or a refusal is silence, not a failed briefing', async () => {
@@ -92,7 +92,7 @@ describe('the briefing names waiting memory proposals', () => {
       const out = await run(['context', '--cwd', '/tmp'], await serve((res) => send(res, refuse, { success: false, error: 'no' })))
       expect(out.code).toBe(0)
       expect(out.stdout).toContain('ACME-1')
-      expect(out.stdout).not.toContain('Memory:')
+      expect(out.stdout).not.toMatch(/Memory: \d+ proposal/)
     }
   })
 
@@ -101,7 +101,7 @@ describe('the briefing names waiting memory proposals', () => {
     const out = await run(['context', '--cwd', '/tmp'], await serve(() => { /* never answers */ }))
     expect(out.code).toBe(0)
     expect(out.stdout).toContain('ACME-1')
-    expect(out.stdout).not.toContain('Memory:')
+    expect(out.stdout).not.toMatch(/Memory: \d+ proposal/)
     // Cut at 1.5 s, not left to the 15 s deadline every other request has.
     expect(Date.now() - started).toBeLessThan(6_000)
   }, 20_000)

@@ -161,6 +161,41 @@ describe('the memory-mirror hook', () => {
     expect(reason).toContain('`cairn learn "Deferred FKs go after the backfill, never before"')
   })
 
+  it('says the rule beside the Croft line for a lesson about code', async () => {
+    const reason = reasonOf(await run(writeMemory('deferred-fks.md')))
+    expect(reason).toContain('Say what it is about; the address picks the store.')
+    expect(reason).toContain('`cairn-os learn "<claim>" --about cos://…`')
+    expect(reason).toContain('--project <KEY> --body -')
+  })
+
+  it('proposes cairn-os learn for a memory that names a company record', async () => {
+    const client = MEMORY.replace('Adding the FK first', 'For cos://acme/client/c1, adding the FK first')
+    const reason = reasonOf(await run(writeMemory('acme.md', { tool_input: { file_path: join(memoryDir, 'acme.md'), content: client } })))
+    expect(reason).toContain('This one is about the company (it names cos://acme/client/c1)')
+    expect(reason).toContain('`cairn-os learn "Deferred FKs go after the backfill, never before" --about cos://acme/client/c1`')
+    expect(reason).toContain('If it is a lesson about code or a system after all')
+  })
+
+  it('reads a short ref beside a company word, never a task ref', async () => {
+    const lead = MEMORY.replace('Adding the FK first', 'The lead L-3 wants it weekly; adding the FK first')
+    const asLead = reasonOf(await run(writeMemory('lead.md', { tool_input: { file_path: join(memoryDir, 'lead.md'), content: lead } })))
+    expect(asLead).toContain('it names L-3, a company record')
+    const task = MEMORY.replace('Adding the FK first', 'Seen on ACME-3 for the client export; adding the FK first')
+    const asTask = reasonOf(await run(writeMemory('task.md', { tool_input: { file_path: join(memoryDir, 'task.md'), content: task } })))
+    expect(asTask).not.toContain('about the company (')
+  })
+
+  it('proposes cairn-os learn in a Cairn OS instance workspace', async () => {
+    const reason = reasonOf(await run(writeMemory('wake.md', { cwd: '/srv/.cairn-os/instances/acme/reactor' })))
+    expect(reason).toContain('it was written in a Cairn OS workspace')
+    expect(reason).toContain('--about cos://…`')
+  })
+
+  it('stays silent when this turn already kept it with cairn-os learn', async () => {
+    const kept = transcript([prompt('remember that'), tool('Bash', { command: 'cairn-os learn "Acme wants weekly reports" --about cos://acme/client/c1' })])
+    expect((await run(writeMemory('a.md', { transcript_path: kept }))).out).toBe('')
+  })
+
   it('stays silent, exit 0, on malformed or foreign input', async () => {
     for (const payload of ['', 'not json', '[]', 'null', { tool_name: 'Write' }, { tool_name: 'Write', tool_input: { file_path: 42 } }]) {
       const result = await run(payload)

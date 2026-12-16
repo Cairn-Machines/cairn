@@ -15,7 +15,9 @@ export const platformSource = z.enum(PLATFORM_SOURCES)
 export const sessionUpsert = z.object({
   /** The run was started by a schedule rather than a person. */
   scheduled: z.boolean().optional(),
-  externalId: z.string().min(1).max(200),
+  externalId: z.string().min(1).max(200)
+    // The server names the rows a schedule's runs share (schedule:<owner>:<key>:<day>); a client never does.
+    .refine((id) => !id.startsWith('schedule:'), 'externalId may not start with "schedule:": the server names schedule rows'),
   platformSource: platformSource.default('claude'),
   agentId: z.string().max(80).optional().describe(
     'Runtime name reported by the session hook. The server qualifies it with the authenticated user identity.',
@@ -53,6 +55,26 @@ export const sessionUpsert = z.object({
    * record, the claim it is holding stops being a phantom.
    */
   checkpointHeld: z.boolean().optional(),
+
+  /**
+   * What the session was about, said by whoever started it (CAIRN_ABOUT):
+   * cos:// addresses or anchor keys. Only anchors that exist join; Croft
+   * never creates one from a session (COS-2417).
+   */
+  about: z.array(z.string().trim().min(2).max(420)).max(20).optional(),
+  /**
+   * Records the session acted on through a `cairn-os` command, as the
+   * recorder read them from the commands it ran: short refs (P-12, L-3) or
+   * cos:// addresses. Never read from summary text.
+   */
+  cosRefs: z.array(z.string().trim().min(1).max(420)).max(50).optional(),
+  /**
+   * The schedule a scheduled run belongs to (its cron id, or a hash of its
+   * normalised prompt): the runs of one schedule on one day share one row.
+   */
+  scheduleKey: z.string().trim().min(1).max(120).regex(/^\S+$/, 'A schedule key has no spaces.').optional(),
+  /** Keep only times, agent, task refs and files: a company session's words stay in Cairn OS. */
+  stub: z.boolean().optional(),
 }).refine(
   (input) => !input.ongoing || (!input.endedAt && input.checkpointHeld !== true),
   { message: 'An ongoing session cannot have endedAt or checkpointHeld.', path: ['ongoing'] },

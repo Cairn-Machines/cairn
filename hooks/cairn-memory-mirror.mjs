@@ -40,7 +40,29 @@ const EDIT_TOOLS = new Set(['Write', 'Edit', 'MultiEdit'])
  * `--instance <name>` may come before the verb.
  */
 const LEARNED =
-  /(?:^|[\n;&|(`]\s*)(?:\w+=\S*\s+)*cairn(?:\s+--instance(?:=|\s+)\S+)?\s+(?:re)?learn\s+(?!-h\b|--help\b)\S/
+  /(?:^|[\n;&|(`]\s*)(?:\w+=\S*\s+)*cairn(?:-os)?(?:\s+--instance(?:=|\s+)\S+)?\s+(?:re)?learn\s+(?!-h\b|--help\b)\S/
+
+/**
+ * Say what it is about; the address picks the store (COS-2417). A memory that
+ * names a company record, or is written in a Cairn OS instance or reactor
+ * workspace, belongs in Cairn OS memory; code and systems stay in Croft.
+ */
+const COMPANY_URI = /cos:\/\/[A-Za-z0-9][A-Za-z0-9.-]*\/(?:org|member|client|lead|project|subject)\/[^\s)\]>"'`,;]+/
+const ANY_COS_URI = /cos:\/\/[A-Za-z0-9][A-Za-z0-9.-]*\/[a-z]+\/[^\s)\]>"'`,;]+/
+/** Cairn OS short refs (P-12, L-3, C-7, R-4): one letter, where a Croft task ref has a project key. */
+const SHORT_REF = /\b[PLCR]-\d{1,6}\b/
+const COMPANY_WORD = /(?<![a-z])(?:client|lead|prospect|chantier|subject|sujet|member|membre|organisation|organization|company|soci[ée]t[ée]|affaire)s?(?![a-z])/i
+
+/** Why this memory is the company's, with the address to file it under, or null when it is Croft's. */
+export const companyRecordIn = ({ text, cwd, path }) => {
+  const body = String(text ?? '')
+  const uri = COMPANY_URI.exec(body)?.[0] ?? ANY_COS_URI.exec(body)?.[0]
+  if (uri) return { about: uri, why: `it names ${uri}` }
+  const line = body.split('\n').find((l) => SHORT_REF.test(l) && COMPANY_WORD.test(l))
+  if (line) return { about: 'cos://…', why: `it names ${SHORT_REF.exec(line)[0]}, a company record` }
+  const workspace = [cwd, path].some((p) => typeof p === 'string' && /\.cairn-os\/instances|-cairn-os-instances/.test(p))
+  return workspace ? { about: 'cos://…', why: 'it was written in a Cairn OS workspace' } : null
+}
 
 const readStdin = async () => {
   let raw = ''
@@ -164,7 +186,9 @@ const routeInstance = (cwd, sessionId) =>
 
 const quoted = (s) => JSON.stringify(String(s).replace(/\s+/g, ' ').trim())
 
-export const reasonFor = ({ path, name, description, instance, edited }) => {
+const RULE = 'Say what it is about; the address picks the store.'
+
+export const reasonFor = ({ path, name, description, instance, edited, company }) => {
   const cli = instance ? `cairn --instance ${instance}` : 'cairn'
   const title = description ?? name ?? '<title>'
   const slug = name ?? '<slug>'
@@ -176,8 +200,19 @@ export const reasonFor = ({ path, name, description, instance, edited }) => {
   const already = edited
     ? `; this edits an existing memory, so if the lesson is already in Cairn correct it with ${relearn}`
     : `, or ${relearn} if it is already there`
+  if (company) {
+    return [
+      `You wrote Claude memory at ${path}. ${RULE} This one is about the company (${company.why}),`,
+      `so keep it in Cairn OS memory, not in Croft, which keeps code and systems:`,
+      `\`cairn-os learn ${quoted(title)} --about ${company.about}\` (a client, lead, chantier, subject, member or the organisation).`,
+      `If it is a lesson about code or a system after all: ${learn}.`,
+      'If this write records no lesson (a wording fix, a pointer only), say so in one line and go on.',
+    ].join(' ')
+  }
   return [
-    `You wrote Claude memory at ${path}. Memory means Cairn too: mirror this lesson ${where},`,
+    `You wrote Claude memory at ${path}. ${RULE} The company (a client, lead, chantier, subject, member, the organisation):`,
+    `\`cairn-os learn "<claim>" --about cos://…\`; code or systems: Croft.`,
+    `Memory means Cairn too: mirror this lesson ${where},`,
     `with the same body on stdin: ${learn}${already} (\`${cli} know ${quoted(title)}\` finds it).`,
     ...(instance === 'croft' ? [] : ['Lab work alone goes to croft.']),
     'If this write records no lesson (a wording fix, a pointer only), say so in one line and go on.',
@@ -205,7 +240,8 @@ const main = async () => {
         : ''
   const { name, description } = frontmatter(written)
   const instance = await routeInstance(typeof payload.cwd === 'string' ? payload.cwd : undefined, payload.session_id)
-  const reason = reasonFor({ path, name, description, instance, edited: payload.tool_name !== 'Write' })
+  const company = companyRecordIn({ text: written, cwd: payload.cwd, path })
+  const reason = reasonFor({ path, name, description, instance, edited: payload.tool_name !== 'Write', company })
   process.stdout.write(JSON.stringify({ decision: 'block', reason }))
 }
 

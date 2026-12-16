@@ -66,6 +66,35 @@ describe('what the hover card says', () => {
   })
 })
 
+describe('the hover card on an anchor (COS-2417)', () => {
+  it('names a Cairn OS record by kind and short ref, counts its sessions, and says where it is read', () => {
+    const joint = {
+      key: 'a:acme-p12',
+      type: 'anchor' as const,
+      label: 'chantier P-12',
+      project: 'ACME',
+      around: 'cos://acme/project/p12',
+      sessions: 14,
+      degree: 2,
+      x: 0,
+      y: 0,
+    }
+    const card = hoverCardFor('a:acme-p12', index(node()), [], new Map(), new Map([[joint.key, joint]]))
+    expect(card).toEqual({
+      kind: 'entry',
+      title: 'chantier P-12',
+      meta: 'anchor · joins 2 · 14 sessions · ACME · read in Cairn OS',
+      excerpt: null,
+    })
+  })
+
+  it('says nothing of sessions or Cairn OS for an anchor that has neither', () => {
+    const joint = { key: 'a:billing', type: 'anchor' as const, label: 'Billing', project: null, degree: 1, x: 0, y: 0 }
+    const card = hoverCardFor('a:billing', index(node()), [], new Map(), new Map([[joint.key, joint]]))
+    expect(card?.kind === 'entry' && card.meta).toBe('anchor · joins 1')
+  })
+})
+
 describe('where the hover card goes', () => {
   const bounds = { boundsWidth: 800, boundsHeight: 600 }
   const size = { width: 200, height: 80 }

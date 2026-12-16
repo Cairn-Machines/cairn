@@ -120,7 +120,7 @@ const fileEnv = (path) => {
  * old was found writing under the wrong identity exactly once, which was
  * enough.
  */
-const VERSION = '0.27.1'
+const VERSION = '0.28.0'
 
 /**
  * Which Cairn this command talks to, on a machine that uses more than one.
@@ -1232,7 +1232,7 @@ const flags = new Proxy(typedFlags, {
  */
 const KNOWN_FLAGS = new Set([
   'add-label', 'remove-label', 'about', 'adopt', 'agent', 'all', 'all-instances', 'allow-dangling', 'also-project', 'archived', 'assignee', 'body',
-  'branch', 'budget', 'category', 'clear', 'color', 'completed', 'conclusion',
+  'branch', 'budget', 'category', 'clear', 'color', 'completed', 'conclusion', 'cos-refs',
   'confirm', 'cwd', 'dangling', 'day', 'default', 'days', 'depth', 'description', 'detach-todos', 'dir', 'dry-run',
   'due', 'duplicate-of', 'duration-ms', 'entity', 'exit-code', 'expires', 'external-ref', 'external-url', 'file', 'files', 'folder',
   'force', 'force-empty', 'full', 'gaps', 'global', 'help', 'history', 'hours', 'id', 'instance',
@@ -1241,7 +1241,7 @@ const KNOWN_FLAGS = new Set([
   'no-skill', 'no-start', 'notify', 'older',
   'orphans', 'output', 'override-claim', 'owner', 'parent', 'person', 'platform', 'position', 'pretty', 'priority', 'project',
   'reason', 'rel', 'related', 'remote', 'repo', 'request', 'resolution', 'run', 'run-url', 'runner', 'runtimes', 'scheduled', 'scope', 'seat',
-  'session', 'show-toplevel', 'slug', 'source', 'stage', 'start', 'started', 'state', 'states', 'status', 'subject', 'summary',
+  'schedule-key', 'session', 'show-toplevel', 'slug', 'source', 'stage', 'start', 'started', 'state', 'states', 'status', 'stub', 'subject', 'summary',
   'superseded', 'superseded-by', 'sweep', 'tag', 'task', 'tasks', 'title', 'to', 'tool-calls',
   'type', 'undo', 'unused', 'unverify', 'url', 'verified', 'version',
 ])
@@ -3306,7 +3306,7 @@ const renderContext = (d, { fileOnly = false, proposals = 0 } = {}) => {
   out.push(...proposalsBriefing(proposals))
 
   if (out.length === 1) return ''
-  out.push('', ...BRIEFING_RULES)
+  out.push('', MEMORY_RULE, ...BRIEFING_RULES)
   return `${out.join('\n')}\n`
 }
 
@@ -3574,10 +3574,17 @@ const HELP = `cairn — agent-first task tracker and shared memory
                                    slug or task), --person me, --agent self, --project K,
                                    --expires YYYY-MM-DD. Refuses personal data and other
                                    systems' records (amounts, stages, deadlines, members)
+                                   Say what it is about; the address picks the store:
+                                   remember|learn --about cos://<ledger>/<client|lead|
+                                   project|subject|member|org>/<id> with no --project or
+                                   --entity is kept in Cairn OS memory (runs cairn-os learn);
+                                   with --project K it stays here, an engineering fact
     cairn about <uri|anchor|slug|ref>  what is held on it: memories, tasks, subjects; the
                                    record's label is read with its own system's CLI and
                                    your key (a ledger record only under its own system's
-                                   key, else the bare address; --no-resolve to skip)
+                                   key, else the bare address; --no-resolve to skip);
+                                   a short ref (P-12) names an anchor; shows where to open
+                                   it in Cairn OS and the sessions joined to it
     cairn anchor add <uri|key> --kind person|organisation|lead|project|system [--title T]
                                    a person by reference only, no name; cairn anchors [--kind K]
     cairn link <slug> --to X [--rel relates|supports|about|derived_from|follows] [--undo]
@@ -3618,6 +3625,11 @@ const HELP = `cairn — agent-first task tracker and shared memory
     cairn session list             recent sessions
     cairn session checkpoint --id <id>  upsert ongoing session, do not checkpoint held tasks
     cairn session end --id <id>    write the episodic record, checkpoint what is held
+                                   end|checkpoint: --about <uri,…> what the run was about
+                                   (default CAIRN_ABOUT), --cos-refs P-12,… records it acted
+                                   on through cairn-os, --schedule-key K the schedule a
+                                   scheduled run belongs to, --stub a company session: times,
+                                   agent, task refs and files only, its words in Cairn OS
     cairn reconcile                release your own claims that went quiet (2h)
                                    as CAIRN_AGENT=maintenance: every quiet claim
     cairn vitals [--hours 24] [--all]   is the memory still being written
@@ -5127,6 +5139,31 @@ const MEMORY_URI = /^[a-z][a-z0-9+.-]{1,15}:\/\/\S+$/
 const RESOLVE_TIMEOUT_MS = 10_000
 
 /**
+ * Another system's CLI, run with the caller's own key and a deadline. Never
+ * throws: { error } says why it did not answer; otherwise its stdout and, when
+ * it is JSON, the parsed answer (the envelope's data when there is one).
+ */
+const runCli = (cmd, args, timeout) => {
+  let r
+  try {
+    r = spawnSync(cmd, args, { encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'] })
+  } catch (error) {
+    return { error: cmd + ' could not be run (' + error.message + ')' }
+  }
+  if (r.error?.code === 'ENOENT') return { error: cmd + ' is not installed here' }
+  if (r.error) return { error: cmd + ' did not answer (' + (r.error.code ?? r.error.message) + ')', timedOut: r.error.code === 'ETIMEDOUT' }
+  if (r.status !== 0) return { error: cmd + ' refused: ' + ((r.stderr || r.stdout || '').trim().split('\n')[0] || 'exit ' + r.status) }
+  let json
+  try {
+    const parsed = JSON.parse(r.stdout)
+    json = parsed && typeof parsed === 'object' && parsed.data && typeof parsed.data === 'object' ? parsed.data : parsed
+  } catch {
+    // not JSON: the caller decides whether that matters
+  }
+  return { stdout: r.stdout, json }
+}
+
+/**
  * A record's live label, read with its own system's CLI and the caller's key.
  * Never throws and never fails the command: a CLI that is missing, refuses
  * the verb (cairn-os has no ref show yet), times out or answers in another
@@ -5144,21 +5181,9 @@ const resolveRecord = (uri, mayResolveRecords = false) => {
     return unavailable(scheme + ':// records are read with Cairn OS\'s key only; this key is not one')
   }
   const ask = (cmd, args) => {
-    let r
-    try {
-      r = spawnSync(cmd, args, { encoding: 'utf8', timeout: RESOLVE_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] })
-    } catch (error) {
-      return { error: cmd + ' could not be run (' + error.message + ')' }
-    }
-    if (r.error?.code === 'ENOENT') return { error: cmd + ' is not installed here' }
-    if (r.error) return { error: cmd + ' did not answer (' + (r.error.code ?? r.error.message) + ')' }
-    if (r.status !== 0) return { error: cmd + ' refused: ' + ((r.stderr || r.stdout || '').trim().split('\n')[0] || 'exit ' + r.status) }
-    try {
-      const parsed = JSON.parse(r.stdout)
-      return parsed && typeof parsed === 'object' && parsed.data && typeof parsed.data === 'object' ? parsed.data : parsed
-    } catch {
-      return { error: cmd + ' answered something other than JSON' }
-    }
+    const r = runCli(cmd, args, RESOLVE_TIMEOUT_MS)
+    if (r.error) return r
+    return r.json === undefined ? { error: cmd + ' answered something other than JSON' } : r.json
   }
   const labelOf = (v) => {
     if (v && typeof v === 'object' && typeof v.error === 'string') return unavailable(v.error)
@@ -5177,6 +5202,68 @@ const resolveRecord = (uri, mayResolveRecords = false) => {
   }
   return unavailable('no resolver for ' + scheme + '://')
 }
+
+/**
+ * Say what it is about; the address picks the store (COS-2417). A company
+ * record named by --about (COMPANY_WORK_KINDS in src/schemas/memory.ts; this
+ * file has no imports) is Cairn OS memory; code and systems are Croft's.
+ */
+const THE_RULE = 'say what it is about; the address picks the store.'
+// A chantier (project) is also code: a fact about one stays here (COMPANY_WORK_KINDS on the server).
+const COMPANY_FACT_KINDS = new Set(['org', 'member', 'client', 'lead', 'subject'])
+const FORWARD_TIMEOUT_MS = 30_000
+
+const companyRecordOf = (uri) => {
+  const m = /^cos:\/\/([^/]+)\/([a-z]+)\/(\S+)$/.exec(uri)
+  return m && COMPANY_FACT_KINDS.has(m[2]) ? { uri, ledger: m[1], kind: m[2] } : null
+}
+
+/**
+ * remember|learn --about a company record, with no --project or --entity that
+ * makes it an engineering fact: kept in Cairn OS memory through the local
+ * cairn-os CLI and its key, never in Croft. A failure stops here with the
+ * command to run by hand: writing it into Croft instead would file a company
+ * fact in the wrong store without anyone deciding so. Returns false when the
+ * fact is Croft's.
+ */
+const forwardCompanyFact = async (about, title, body) => {
+  // Only what --about names explicitly, with no scope of Croft's own: a project, an entity,
+  // a person, an agent or --global keeps the fact here.
+  if (['project', 'entity', 'person', 'agent', 'global'].some((name) => flags[name] !== undefined)) return false
+  const records = about.map(companyRecordOf).filter(Boolean)
+  if (!records.length) return false
+  if (about.length > 1) {
+    die('cairn: --about names a company record (' + records[0].uri + ') among others. ' +
+      'One company record per claim, kept in Cairn OS memory: cairn-os learn "<claim>" --about <uri>. ' +
+      'For an engineering fact about it, add --project <KEY> and it stays in Croft.')
+  }
+  const [{ uri, ledger }] = records
+  const claim = [title, String(body ?? '').trim()].filter(Boolean).join('\n\n')
+  const kind = valueFlag('kind', ': fact, preference, decision or lesson')
+  const byHand = 'cairn-os learn ' + shellQuote(claim) + ' --about ' + uri + (kind ? ' --kind ' + kind : '')
+  const refuse = (why) => die(
+    'cairn: ' + uri + ' is a company record, kept in Cairn OS memory, and Croft keeps code: nothing was written to Croft.\n' +
+      '  ' + why + '\n' +
+      '  run it by hand: ' + byHand + '\n' +
+      '  an engineering fact about it stays in Croft with --project <KEY>.',
+  )
+  // Stored text reaches another program's argv: nothing that reads as a flag is passed on.
+  if (!/^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$/.test(ledger)) refuse('not a well-formed record address')
+  if (claim.startsWith('-')) refuse('a claim that starts with a dash reads as a flag')
+  const args = ['--instance', ledger, 'learn', claim, '--about', uri, ...(kind ? ['--kind', kind] : []), '--json']
+  const r = runCli('cairn-os', args, FORWARD_TIMEOUT_MS)
+  if (r.error) refuse(r.error + (r.timedOut ? ' (it may still have kept it: cairn-os recall --about ' + uri + ' before running it again)' : ''))
+  mutated = true
+  const result = r.json !== undefined ? r.json : r.stdout.trim()
+  if (FORMAT !== 'tsv') emit({ forwarded: 'cairn-os', uri, result })
+  else process.stdout.write('kept in Cairn OS memory (company record ' + uri + '): ' + THE_RULE + '\n')
+  return true
+}
+
+/** The briefing's one line on where a memory goes; the OpenClaw briefing carries the same words. */
+const MEMORY_RULE =
+  'Memory: ' + THE_RULE + ' Company (client, lead, chantier, subject, member, the organisation): ' +
+  'cairn-os learn "<claim>" --about cos://… · code or systems: cairn learn "<title>" --project <KEY>.'
 
 const memoryRows = (results) =>
   results.flatMap((r) => {
@@ -6752,6 +6839,34 @@ const commands = {
   async learn() {
     const title = need(positional[0], 'usage: cairn learn "<title>" --body -')
     const body = await resolveValue(flags.body ?? '')
+    const about = flags.about ? splitList(flags.about) : []
+    const chosen = splitList(flags.project)
+    const entities = flags.entity ? splitList(flags.entity) : []
+
+    // Only when nothing was chosen, so the common path costs nothing extra.
+    // The local map answers most of the time; the git remote answers where it
+    // cannot — a second clone, a worktree, a directory nobody ran `cairn map`
+    // in — and only the server can turn a remote into a project, so it is
+    // asked. This is the same resolution `cairn context` performs, and the
+    // same principle as resolving a task's project from the repository rather
+    // than the path (CAIRN-123).
+    let here = null
+    if (!chosen.length && !entities.length && !flags.global) {
+      const cwd = process.cwd()
+      here = projectForDir(cwd)
+      if (!here) {
+        const remote = gitRemote(cwd)
+        if (remote) {
+          const params = new URLSearchParams({ cwd, repo: remote })
+          const seen = await request('GET', `/api/v1/context?${params}`, undefined, { soft: true })
+          here = seen?.project ?? null
+        }
+      }
+    }
+
+    // Before the body check: a company fact goes to Cairn OS as a claim, with or without one.
+    // A project this checkout supplies makes it engineering: it stays here.
+    if (!here && await forwardCompanyFact(about, title, body)) return
     // A bare title reads in every list exactly like a fact with an
     // explanation behind it. The server refuses it too (CAIRN-289); saying so
     // here saves the round trip and names the flag.
@@ -6788,29 +6903,6 @@ const commands = {
      * refused to file a task without a project; this is the same rule for the
      * half that travels further.
      */
-    const chosen = splitList(flags.project)
-    const entities = flags.entity ? splitList(flags.entity) : []
-
-    // Only when nothing was chosen, so the common path costs nothing extra.
-    // The local map answers most of the time; the git remote answers where it
-    // cannot — a second clone, a worktree, a directory nobody ran `cairn map`
-    // in — and only the server can turn a remote into a project, so it is
-    // asked. This is the same resolution `cairn context` performs, and the
-    // same principle as resolving a task's project from the repository rather
-    // than the path (CAIRN-123).
-    let here = null
-    if (!chosen.length && !entities.length && !flags.global) {
-      const cwd = process.cwd()
-      here = projectForDir(cwd)
-      if (!here) {
-        const remote = gitRemote(cwd)
-        if (remote) {
-          const params = new URLSearchParams({ cwd, repo: remote })
-          const seen = await request('GET', `/api/v1/context?${params}`, undefined, { soft: true })
-          here = seen?.project ?? null
-        }
-      }
-    }
 
     if (!chosen.length && !entities.length && !flags.global && !here) {
       die(
@@ -6831,6 +6923,7 @@ const commands = {
       projects,
     }
     if (entities.length) payload.entities = entities
+    if (about.length) payload.about = about
     if (flags.slug) payload.slug = flags.slug
     if (flags.task) payload.sourceTaskRef = flags.task
     // Learned while holding a task here, it was learned on that task
@@ -7441,8 +7534,9 @@ const commands = {
   async remember() {
     const title = need(positional[0], 'usage: cairn remember "<claim>" [--kind fact|preference|decision|lesson] [--about <uri|anchor|slug|ref>]')
     const body = await resolveValue(flags.body ?? '')
-    const kind = valueFlag('kind', ': fact, preference, decision or lesson') ?? 'fact'
     const about = flags.about ? splitList(flags.about) : []
+    if (await forwardCompanyFact(about, title, body)) return
+    const kind = valueFlag('kind', ': fact, preference, decision or lesson') ?? 'fact'
     const people = flags.person ? splitList(flags.person) : []
     const agents = flags.agent ? splitList(flags.agent) : []
     const chosen = splitList(flags.project)
@@ -7489,7 +7583,11 @@ const commands = {
         ? '  label   ' + record.label + (record.state ? '  [' + record.state + ']' : '')
         : '  live label unavailable: ' + record.unavailable)
     }
-    if (data.anchor) out.push('  anchor ' + data.anchor.key + ' (' + data.anchor.kind + ')')
+    // As a person reads it ("chantier P-12"); the key is in --json.
+    if (data.anchor) out.push('  anchor  ' + (data.anchor.label ?? data.anchor.key + ' (' + data.anchor.kind + ')'))
+    // Where its words are: the console behind the reader's own gates, or the reader's own CLI.
+    if (data.openIn) out.push('  Cairn OS: ' + data.openIn)
+    else if (uri && uri.startsWith('cos://')) out.push('  Cairn OS: cairn-os ref show ' + uri)
     out.push('', data.memories.length ? 'memories' : 'memories: none')
     for (const m of data.memories) out.push('  ' + m.slug + '  [' + m.kind + (m.state !== 'active' ? ', ' + m.state : '') + ']  ' + m.title)
     if (data.tasks.length) {
@@ -7499,6 +7597,17 @@ const commands = {
     if (data.subjects?.length) {
       out.push('', 'subjects')
       for (const s of data.subjects) out.push('  ' + s.ref + '  ' + truncate(s.title, 60))
+    }
+    const sessions = data.sessions
+    if (sessions?.count) {
+      const shown = sessions.results ?? []
+      out.push('', 'sessions  ' + sessions.count + (sessions.stubs ? ' (' + sessions.stubs + ' company, words in Cairn OS)' : ''))
+      for (const s of shown) {
+        const at = s.startedAt ?? s.endedAt
+        const said = s.stub ? '(company session: words in Cairn OS)' : truncate(s.request ?? (s.scheduled ? 'scheduled run' : ''), 70)
+        out.push('  ' + [at ? localDay(at) : '?', s.agent ?? '?', s.platform ?? '?', '[' + (s.rules ?? []).join(',') + ']', said].join('  '))
+      }
+      if (sessions.count > shown.length) out.push('  +' + (sessions.count - shown.length) + ' more')
     }
     process.stdout.write(out.join('\n') + '\n')
   },
@@ -7844,7 +7953,8 @@ const commands = {
       const args = parked.args.includes('--no-checkpoint') ? parked.args : [...parked.args, '--no-checkpoint']
       // The instance decides the server and the key; a CAIRN_API_KEY left in
       // this shell would only get every replay refused.
-      const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !['CAIRN_API_KEY', 'CAIRN_BASE_URL', 'CAIRN_INSTANCE'].includes(k)))
+      // CAIRN_ABOUT is what the replaying shell's run is about, not the parked session's.
+      const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !['CAIRN_API_KEY', 'CAIRN_BASE_URL', 'CAIRN_INSTANCE', 'CAIRN_ABOUT'].includes(k)))
       // A session parked before the hook stored its agent (`agent: null`) is
       // its platform's agent. An empty CAIRN_AGENT would let detection fall
       // back to the shell running `route add` — another runtime's identity
@@ -8691,6 +8801,15 @@ const commands = {
       if (flags['tool-calls']) payload.toolCalls = Number(flags['tool-calls'])
       if (flags['no-checkpoint']) payload.checkpointHeld = false
       if (flags.scheduled) payload.scheduled = true
+      // What the run was about, said by whoever started it (CAIRN_ABOUT), and the records it acted on through cairn-os.
+      const about = splitList(flags.about ?? process.env.CAIRN_ABOUT)
+      if (about.length) payload.about = about
+      const cosRefs = splitList(flags['cos-refs'])
+      if (cosRefs.length) payload.cosRefs = cosRefs
+      const scheduleKey = valueFlag('schedule-key', ': the cron id or prompt hash the run belongs to')
+      if (scheduleKey) payload.scheduleKey = scheduleKey
+      // A company session keeps times, agent, task refs and files; its words stay in Cairn OS.
+      if (flags.stub) payload.stub = true
       if (verb === 'checkpoint') {
         payload.ongoing = true
         payload.checkpointHeld = false

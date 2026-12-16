@@ -101,6 +101,23 @@ describe('the learn nudge', () => {
     expect(await run({ session_id: 's5', transcript_path: learned })).toBe('')
   })
 
+  it('says where a memory goes: the rule, the company command beside the code one', async () => {
+    const path = transcript([prompt('Fix it'), tool('Edit', { file_path: '/a.ts' })])
+    const reason = JSON.parse(await run({ session_id: 's8', transcript_path: path })).reason
+    expect(reason).toContain('Say what it is about; the address picks the store.')
+    expect(reason).toContain('`cairn-os learn "<claim>" --about cos://…`')
+    expect(reason).toContain('`cairn learn "<title>" --project <KEY> --body -`')
+  })
+
+  it('counts a company fact kept with cairn-os learn as learned', async () => {
+    const path = transcript([
+      prompt('Fix it'),
+      tool('Bash', { command: 'cairn-os --instance acme learn "Acme wants weekly reports" --about cos://acme/client/c1' }),
+      tool('Edit', { file_path: '/a.ts' }),
+    ])
+    expect(await run({ session_id: 's9', transcript_path: path })).toBe('')
+  })
+
   it('stays out of summariser runs, and off when switched off', async () => {
     const path = transcript([prompt('Fix it'), tool('Edit', { file_path: '/a.ts' })])
     expect(await run({ session_id: 's6', transcript_path: path }, { CAIRN_SUMMARISER: '1' })).toBe('')
