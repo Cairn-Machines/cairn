@@ -27,9 +27,16 @@ import {
  * forget-about.
  */
 
-/** Only a Cairn OS key writes the anchors of Cairn OS's records: never a coding agent, never a person's key. */
+/** The runtime of Cairn OS's server-side sync key, the one key that writes, merges and erases its records' anchors. */
+export const ANCHOR_SYNC_RUNTIME = 'cairn-sync'
+
+/**
+ * Only Cairn OS's sync key writes the anchors of Cairn OS's records: never a
+ * coding agent, never a person's key, and never another Cairn OS key (the
+ * hands, Speak): they may read and write memory, not the records' anchors.
+ */
 export const anchorWriteProblem = (actor: Pick<Actor, 'actorType' | 'memorySource' | 'agentName'>): string | null =>
-  actor.actorType === 'agent' && memorySourceOf(actor) === CAIRN_OS_SOURCE
+  actor.actorType === 'agent' && actor.agentName === ANCHOR_SYNC_RUNTIME && memorySourceOf(actor) === CAIRN_OS_SOURCE
     ? null
     : "Anchors of Cairn OS records are written by Cairn OS's own sync key, never by hand or by another agent: Cairn OS adds them as its records open."
 

@@ -18,10 +18,12 @@ out under **Breaking** with what to do about it.
   subject) with its address, its kind and the short ref people type (`alias`: P-12, L-3,
   ORG), never a title or a state: `PUT /api/v1/anchors` (one or up to 200),
   `POST /api/v1/anchors/merge`, `POST /api/v1/anchors/erase`, `GET /api/v1/anchors?ref_prefix=`.
-  Only Cairn OS keys write them; a cos:// anchor of a company record from any other key, or
+  Only the sync key (runtime `cairn-sync`) writes, merges and erases them, not another Cairn OS
+  key; a cos:// anchor of a company record from any other key, or
   with a title, is refused. A short ref resolves wherever a target is read (`cairn about P-12`).
 - **Sessions join records** through `session_anchors`: `explicit` (`CAIRN_ABOUT`, sent as
-  `cairn session end --about`), `cos-cli` (records a `cairn-os` command of the session acted
+  `cairn session end --about`, set by whoever starts one run on a record, never machine-wide:
+  a scheduler or sweep that records everyone's sessions leaves it unset), `cos-cli` (records a `cairn-os` command of the session acted
   on, `--cos-refs`), `task` (a task about a record, `task_anchors`) and `project` (a project
   bound to a chantier). Never from summary text. Triggers keep the task and project joins,
   including for sessions recorded before a task or a project got its anchor.
@@ -68,7 +70,7 @@ out under **Breaking** with what to do about it.
   prints per class (memory extraction, no-op scheduled runs, heartbeats: deleted; other
   scheduled runs: one row per schedule per day) what it would do; then run it without
   `--dry-run`. A session a knowledge entry derives from is always kept.
-- Give Cairn OS a key whose runtime is `cairn-sync` (any `cairn-*` runtime is a Cairn OS key)
+- Give Cairn OS's server a key whose runtime is `cairn-sync`, the only key that writes anchors,
   and set `CAIRN_OS_ORIGIN` on the server for the « Ouvrir dans Cairn OS » links.
 - On a machine whose scheduler runs memory extraction, list its cron id in
   `skipSchedules` in the recorder's `~/.cairn/config.json`.

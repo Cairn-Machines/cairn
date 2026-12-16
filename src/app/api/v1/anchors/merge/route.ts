@@ -6,7 +6,7 @@ import { anchorMerge } from '@/schemas/memory'
 
 export const dynamic = 'force-dynamic'
 
-/** One record merged into another: every link and join moves to `to`, and `from`'s anchor goes. Cairn OS keys only. */
+/** One record merged into another: every link and join moves to `to`, and `from`'s anchor goes. The `cairn-sync` key only. */
 export const POST = route({
   schema: anchorMerge,
   handler: async ({ actor, body }) => {

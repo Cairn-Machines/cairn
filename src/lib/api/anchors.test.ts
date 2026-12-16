@@ -3,9 +3,11 @@ import { anchorKindFor, anchorWriteProblem, isCompanySession, scheduleRowId } fr
 import { anchorUpsert, cosKindOf, parseMemoryUri } from '@/schemas/memory'
 
 describe("Cairn OS records as anchors (COS-2417)", () => {
-  it('lets only a Cairn OS agent key write them', () => {
+  it("lets only Cairn OS's sync key write them, not another Cairn OS key", () => {
     expect(anchorWriteProblem({ actorType: 'agent', agentName: 'cairn-sync', memorySource: 'cairn-os' })).toBeNull()
     expect(anchorWriteProblem({ actorType: 'agent', agentName: 'cairn-sync' })).toBeNull()
+    expect(anchorWriteProblem({ actorType: 'agent', agentName: 'cairn', memorySource: 'cairn-os' })).toMatch(/sync key/)
+    expect(anchorWriteProblem({ actorType: 'agent', agentName: 'cairn-hands', memorySource: 'cairn-os' })).toMatch(/sync key/)
     expect(anchorWriteProblem({ actorType: 'agent', agentName: 'claude-code' })).toMatch(/sync key/)
     expect(anchorWriteProblem({ actorType: 'human', agentName: undefined })).toMatch(/sync key/)
   })

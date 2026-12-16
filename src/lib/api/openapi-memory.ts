@@ -147,7 +147,7 @@ export const memoryPaths = ({ json, body, okResponse, errorResponse }: OpenapiHe
       summary: 'Upsert anchors of Cairn OS records',
       description:
         'One anchor, or `{ anchors: [...] }` (at most 200), by address: the organisation (cos://<ledger>/org/<ledger>), a member, a ' +
-        'client, a lead, a chantier (project) or a subject. Cairn OS keys only (403 otherwise). No title or state: `alias` (or ' +
+        'client, a lead, a chantier (project) or a subject. The `cairn-sync` key only (403 otherwise, other Cairn OS keys included). No title or state: `alias` (or ' +
         '`shortRef`) is the short ref people type (P-12), unique per ledger (409 when another record has it). `projects`, when ' +
         'given, is the whole set of bound Croft projects. Idempotent.',
       requestBody: body(json(anchorUpsert)),
@@ -159,7 +159,7 @@ export const memoryPaths = ({ json, body, okResponse, errorResponse }: OpenapiHe
       summary: "Merge one record's anchor into another's",
       description:
         "Links, scopes, project bindings and session and task joins move to `to`; `from`'s anchor goes and an `anchor_merged` " +
-        'event is recorded. A missing `from` is a no-op (merged: false); a missing `to` is 404. Cairn OS keys only.',
+        'event is recorded. A missing `from` is a no-op (merged: false); a missing `to` is 404. The `cairn-sync` key only.',
       requestBody: body(json(anchorMerge)),
       responses: { '200': okResponse('{ from, to, merged, moved }.'), '403': errorResponse, '404': errorResponse },
     },
@@ -169,7 +169,7 @@ export const memoryPaths = ({ json, body, okResponse, errorResponse }: OpenapiHe
       summary: "Erase a record's anchor and everything about it",
       description:
         'forget-about for a record Cairn OS deleted with no survivor or erased: memories about it, its anchor, its joins, and stub ' +
-        'sessions joined to it alone. Cairn OS keys for their company records, the erasure key, or a signed-in administrator; ' +
+        'sessions joined to it alone. The `cairn-sync` key for company records, the erasure key, or a signed-in administrator; ' +
         '`confirm` repeats the address.',
       requestBody: body(json(anchorErase)),
       responses: { '200': okResponse('{ uri, erased, anchor, stubSessions, mentions }.'), '403': errorResponse, '400': errorResponse },
