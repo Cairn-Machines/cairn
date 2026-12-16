@@ -50,6 +50,9 @@ with `--no-start`.
 
 **When not to file.** A tracker that fires on everything costs more than it records.
 - **A task you hold already covers it** — note on it, or `--parent` a genuinely separate piece.
+  A follow-up, review leftover or part N always goes `--parent <the task it follows>`, across
+  projects too (a planner's repair filed in another project goes `--parent` the task it repairs).
+  "Blocked by X" is `cairn blockedby`, not prose. After `learn`, pass `--task <ref>`.
 - **Another agent holds it** — a live claim in `check` is an answer; pick different work.
 - **Reading a file answers it** — Cairn knows what happened to the code, not what it says.
   `check` first only if the subject has a past (a recurring failure, a decision, a try).

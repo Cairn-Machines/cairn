@@ -354,7 +354,9 @@ export const addLink = async (
 }
 
 /**
- * Remove a link someone added (a body's links are the body's: edit the body). A person may; an agent only the links its own
+ * Remove a link someone added. A link read from text belongs to that text: a
+ * body's to the body, a mention's to the task note that names the entry, and
+ * deleting the row would only see it written again at the next edit. A person may; an agent only the links its own
  * key added, and the maintenance key the dream's. Never on another person's
  * own memory: dropping an `about` would take an entry out of an erasure's
  * reach, or make a scoped entry global.
@@ -366,7 +368,7 @@ export const removeLink = async (actor: Actor, slug: string, rel: LinkRel, to: s
   if (owner) throw new MemoryRefusal('forbidden', owner)
   const target = await resolveTarget(to)
   const [key, value] = Object.entries(target.target)[0] as [string, string]
-  const where = `knowledge_id = $1 and rel = $2 and ${TARGET_COLUMN[key]} = $3 and origin <> 'body'`
+  const where = `knowledge_id = $1 and rel = $2 and ${TARGET_COLUMN[key]} = $3 and origin not in ('body', 'mention')`
   // Checked and removed in one statement: a link another key adds meanwhile is never swept along.
   const removed = await pool().query(
     `delete from knowledge_links
@@ -626,8 +628,15 @@ export const anchorProblem = (input: { kind: string; key: string; title: string;
 
 // --- proposals ----------------------------------------------------------------
 
-/** How many proposals agents may settle in a rolling day, all agents together. */
+/** How many proposals agents may accept in a rolling day, all agents together. */
 export const AGENT_ACCEPT_CAP = 20
+/**
+ * How many they may reject, counted apart (CAIRN-463): an agent that verifies
+ * a proposal, learns it in its own words and rejects the proposal as a
+ * duplicate must not use up the day's accepts a supersede or an archive needs.
+ * A rejection changes no memory; the cap only stops a runaway loop.
+ */
+export const AGENT_REJECT_CAP = 60
 
 export type ProposalRow = {
   id: string
@@ -687,6 +696,7 @@ const needsPerson = (proposal: Pick<ProposalRow, 'op' | 'subjectByHuman'>): bool
 export const settleProblem = (
   actor: Pick<Actor, 'actorType' | 'agentName' | 'keyId'>,
   proposal: Pick<ProposalRow, 'op' | 'proposedByKeyId' | 'subjectByHuman'>,
+  /** How many proposals agents settled the same way in the last day. */
   settledByAgentsToday: number,
   decision: 'accepted' | 'rejected' = 'accepted',
 ): string | null => {
@@ -702,8 +712,9 @@ export const settleProblem = (
   if (actor.agentName === 'maintenance' || (Boolean(actor.keyId) && proposal.proposedByKeyId === actor.keyId)) {
     return 'The dreamer does not accept its own proposals: another agent or a person settles them.'
   }
-  if (settledByAgentsToday >= AGENT_ACCEPT_CAP) {
-    return `Agents have settled ${AGENT_ACCEPT_CAP} proposals in the last day, the nightly cap; the rest wait for tomorrow or a person.`
+  const cap = decision === 'accepted' ? AGENT_ACCEPT_CAP : AGENT_REJECT_CAP
+  if (settledByAgentsToday >= cap) {
+    return `Agents have ${decision} ${cap} proposals in the last day, the nightly cap; the rest wait for tomorrow or a person.`
   }
   return null
 }
@@ -734,11 +745,11 @@ export const settleProposal = async (
     if (!held.rowCount) throw new MemoryRefusal('conflict', 'That proposal was settled in the meantime.')
     const { rows } = await client.query<{ n: number }>(
       `select (select count(*) from memory_proposals
-                where decided_by_type = 'agent' and decision in ('accepted', 'rejected') and decided_at > now() - interval '1 day')
+                where decided_by_type = 'agent' and decision = $1 and decided_at > now() - interval '1 day')
              -- A rejected promotion is erased with its proposal; its event is what is left to count.
              + (select count(*) from task_activity_events
-                where event = 'knowledge_rejected' and actor_type = 'agent' and data->>'op' = 'promote'
-                  and created_at > now() - interval '1 day')::int as n`)
+                where $1 = 'rejected' and event = 'knowledge_rejected' and actor_type = 'agent' and data->>'op' = 'promote'
+                  and created_at > now() - interval '1 day')::int as n`, [decision])
     const problem = settleProblem(actor, found, rows[0]?.n ?? 0, decision)
     if (problem) throw new MemoryRefusal('forbidden', problem)
     const effect = await settleEffect(client, actor, found, decision, options)

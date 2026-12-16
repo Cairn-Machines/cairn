@@ -5,7 +5,11 @@ import { useRouter } from 'next/navigation'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { entityColor, projectColor } from '@/components/icons'
-import { groupsOf, layout3D, type Arrange } from '@/lib/graph-3d'
+import { fromServer, groupsOf, layout3D, type Arrange } from '@/lib/graph-3d'
+import { junctionHref, junctionNodes } from '@/lib/knowledge-map'
+import { GLOBAL } from '@/lib/graph-cluster'
+import { HOME_DIRECTION, fitDistance, labelBox, labelCeiling, labelPx, placeLabels } from '@/lib/graph-labels'
+import type { LinkKind } from '@/lib/link-sources'
 import { inSpotlight, type Spotlight } from '@/lib/graph-spotlight'
 import { mapNow, nodeColour, type ColourBy } from '@/lib/graph-colour'
 import type { KnowledgeGraph, GraphNode } from '@/lib/api/knowledge-graph'
@@ -60,6 +64,30 @@ export type Grouping = 'project' | 'entity'
 /** A radius that makes a hub look like one, in world units. */
 const radiusOf = (degree: number): number =>
   degree === 0 ? 1.5 : 0.85 + Math.min(2.4, Math.sqrt(degree) * 0.66)
+
+/** A junction is how two entries meet, not what the map is of: drawn at about half an entry's size. */
+const junctionRadius = (degree: number): number => 0.45 + Math.min(1.2, Math.sqrt(degree) * 0.3)
+
+/**
+ * How bright each kind of link is at rest (CAIRN-463).
+ *
+ * The links between entries are what the map is for, so they are the
+ * brightest; an entry's ties to its tasks are the scaffolding the clusters
+ * hang on, so they are present but quiet; the work graph between tasks is
+ * the faintest, a texture under everything rather than a line to follow.
+ */
+const KIND_WEIGHT: Record<LinkKind, number> = {
+  link: 1,
+  reference: 0.95,
+  dream: 0.9,
+  anchor: 0.85,
+  guess: 0.6,
+  mention: 0.34,
+  learned: 0.3,
+  work: 0.16,
+}
+/** The few kinds that carry a colour of their own rather than their ends'. */
+const KIND_TINT: Partial<Record<LinkKind, string>> = { dream: '#a78bfa', anchor: '#f5b14a' }
 
 /** How many titles can be on screen before it is a wall of text. */
 const LABEL_CAP = 34
@@ -234,12 +262,24 @@ export const GraphScene = ({ graph, onHover, focused, spotlight, grouping, colou
     onHoverRef.current = onHover
   }, [onHover])
 
-  const place = useMemo(() => layout3D(graph, arrange), [graph, arrange])
-  /** The layout's own worlds are its entities; a project grouping is worked out over the same positions. */
-  const groups = useMemo(
-    () => (grouping === 'entity' ? place.worlds : groupsOf(place, graph.nodes, (n) => n.project)),
-    [grouping, place, graph.nodes],
+  // The server's clustered layout when it sent one (CAIRN-463); the old
+  // in-browser relaxation only for a graph drawn from references alone.
+  const place = useMemo(() => (graph.hubs ? fromServer(graph) : layout3D(graph, arrange)), [graph, arrange])
+  /** Entries and the junctions between them, drawn by the same meshes. */
+  const drawn = useMemo(() => [...graph.nodes, ...junctionNodes(graph)], [graph])
+  /** Where a junction opens, by its key. */
+  const hrefs = useMemo(
+    () => new Map((graph.junctions ?? []).map((j) => [j.key, junctionHref(j)] as const)),
+    [graph.junctions],
   )
+  /**
+   * Server worlds are its project hubs; layout3D's are its entities. Either
+   * grouping not given by the layout is worked out over the same positions.
+   */
+  const groups = useMemo(() => {
+    if (graph.hubs) return grouping === 'entity' ? groupsOf(place, graph.nodes, (n) => n.entity) : place.worlds
+    return grouping === 'entity' ? place.worlds : groupsOf(place, graph.nodes, (n) => n.project)
+  }, [grouping, place, graph.nodes, graph.hubs])
 
   /**
    * Where the reader left the camera, kept across rebuilds of the scene.
@@ -277,7 +317,15 @@ export const GraphScene = ({ graph, onHover, focused, spotlight, grouping, colou
     return map
   }, [graph.edges, graph.missing])
 
-  const open = useCallback((slug: string) => router.push(`/knowledge/${slug}`), [router])
+  const open = useCallback(
+    (slug: string) => {
+      if (!hrefs.has(slug)) return router.push(`/knowledge/${slug}`)
+      // A task opens; a subject, an anchor or a URI opens Around; a session has nowhere to go.
+      const href = hrefs.get(slug)
+      if (href) router.push(href)
+    },
+    [router, hrefs],
+  )
 
   useEffect(() => {
     const element = host.current
@@ -333,20 +381,18 @@ export const GraphScene = ({ graph, onHover, focused, spotlight, grouping, colou
      * because the vertical binds on a wide window and the horizontal on a
      * narrow one.
      */
-    const FOV = 46
     // The orphan shell is the periphery, so in clusters it may run past the glass a little
     // rather than shrinking every project to fit it.
-    const half = arrange === 'clusters' ? place.radius * 1.15 : place.shell * 1.05
+    const half = arrange === 'clusters' ? place.radius * 1.08 : place.shell * 1.05
     const TARGET = new THREE.Vector3(0, 0, 0)
-    const fitFor = (aspect: number) => {
-      const vertical = half / Math.tan((FOV * Math.PI) / 360)
-      const horizontal = half / Math.tan(Math.atan(Math.tan((FOV * Math.PI) / 360) * aspect))
-      // A tenth of headroom, so the outermost node is not flush to the glass.
-      return Math.max(vertical, horizontal) * 1.1
-    }
+    // The same framing the label placement is tested against (graph-labels).
+    const fitFor = (aspect: number) => fitDistance(half, aspect)
     const reach = fitFor(1.8)
     /** Off-axis, because straight-on hides the depth this view exists for. */
-    const HOME = (arrange === 'clusters' ? new THREE.Vector3(0.25, 0.9, 0.55) : new THREE.Vector3(0.42, 0.34, 0.84)).normalize().multiplyScalar(reach)
+    const HOME = (arrange === 'clusters'
+      ? new THREE.Vector3(HOME_DIRECTION.x, HOME_DIRECTION.y, HOME_DIRECTION.z)
+      : new THREE.Vector3(0.42, 0.34, 0.84)
+    ).normalize().multiplyScalar(reach)
     camera.position.copy(TARGET).add(HOME)
     const resumed = kept.current
     if (resumed) camera.position.copy(resumed.position)
@@ -425,7 +471,7 @@ export const GraphScene = ({ graph, onHover, focused, spotlight, grouping, colou
 
     // ---- what is drawn -------------------------------------------------
 
-    const all = graph.nodes.filter((n) => place.at.has(n.slug))
+    const all = drawn.filter((n) => place.at.has(n.slug))
     /** The cloud, and the disc below it, are drawn by two different meshes. */
     const linked = all.filter((n) => n.degree > 0)
     const adrift = all.filter((n) => n.degree === 0)
@@ -434,9 +480,15 @@ export const GraphScene = ({ graph, onHover, focused, spotlight, grouping, colou
     const rowOf = new Map(linked.map((n, i) => [n.slug, i]))
     const now = mapNow()
     const colourOf = (n: GraphNode) => {
+      if (n.junction) {
+        // Its project's colour, half way to the ground: it belongs there, and it is not an entry.
+        const c = n.project ? new THREE.Color(projectColor(n.project)) : palette.muted.clone()
+        return c.lerp(palette.muted, 0.5)
+      }
       const css = nodeColour(n, colourBy, now)
       return css ? new THREE.Color(css) : palette.muted.clone()
     }
+    const sizeOf = (n: GraphNode) => (n.junction ? junctionRadius(n.degree) : radiusOf(n.degree))
     let base = linked.map((n) => colourOf(n))
 
     const sphere = new THREE.SphereGeometry(1, 18, 14)
@@ -449,7 +501,7 @@ export const GraphScene = ({ graph, onHover, focused, spotlight, grouping, colou
       const p = place.at.get(n.slug)
       if (!p) return
       dummy.position.set(p.x, p.y, p.z)
-      dummy.scale.setScalar(radiusOf(n.degree))
+      dummy.scale.setScalar(sizeOf(n))
       dummy.updateMatrix()
       nodes.setMatrixAt(i, dummy.matrix)
       nodes.setColorAt(i, base[i] as THREE.Color)
@@ -494,7 +546,7 @@ export const GraphScene = ({ graph, onHover, focused, spotlight, grouping, colou
       const p = place.at.get(n.slug)
       if (!p) return
       glowPos.set([p.x, p.y, p.z], i * 3)
-      glowSize[i] = radiusOf(n.degree) * 7.5
+      glowSize[i] = sizeOf(n) * (n.junction ? 4 : 7.5)
     })
     glowGeometry.setAttribute('position', new THREE.BufferAttribute(glowPos, 3))
     glowGeometry.setAttribute('color', new THREE.BufferAttribute(glowCol, 3))
@@ -635,6 +687,9 @@ export const GraphScene = ({ graph, onHover, focused, spotlight, grouping, colou
         .addScaledVector(vctrl, 2 * u * t)
         .addScaledVector(vb, t * t)
     }
+    const tints = new Map(
+      Object.entries(KIND_TINT).map(([kind, css]) => [kind as LinkKind, new THREE.Color(css)] as const),
+    )
     const linkPos = new Float32Array(edges.length * BOW * 6)
     const linkCol = new Float32Array(edges.length * BOW * 6)
     edges.forEach((_, i) => {
@@ -754,7 +809,7 @@ export const GraphScene = ({ graph, onHover, focused, spotlight, grouping, colou
       const memo = inkCache.get(key + (palette.dark ? 'd' : 'l'))
       if (memo) return memo
       const c = new THREE.Color(worldHue.get(key) ?? entityColor(key))
-      if (!palette.dark) c.lerp(new THREE.Color(0x000000), 0.42)
+      if (!palette.dark) c.lerp(new THREE.Color(0x000000), 0.55)
       const out = `#${c.getHexString()}`
       inkCache.set(key + (palette.dark ? 'd' : 'l'), out)
       return out
@@ -818,24 +873,30 @@ export const GraphScene = ({ graph, onHover, focused, spotlight, grouping, colou
         if (slug && on) riding.push(i)
         const ia = rowOf.get(e.source)
         const ib = rowOf.get(e.target)
-        const ca = ia === undefined ? palette.muted : (base[ia] as THREE.Color)
-        const cb = ib === undefined ? palette.muted : (base[ib] as THREE.Color)
+        const tint = e.kind ? tints.get(e.kind) : undefined
+        const ca = tint ?? (ia === undefined ? palette.muted : (base[ia] as THREE.Color))
+        const cb = tint ?? (ib === undefined ? palette.muted : (base[ib] as THREE.Color))
         // A link inside a project is the structure; one that crosses between
         // projects is context. Equally bright, the long arcs drown the clusters.
         const across = arrange === 'clusters' && byslug.get(e.source)?.project !== byslug.get(e.target)?.project
-        const k = on ? (slug ? 1.4 : across ? 0.3 : 0.9) : 0.09
+        const weight = KIND_WEIGHT[e.kind ?? 'reference']
+        const k = on ? (slug ? 1.4 : (across ? 0.3 : 0.9) * weight) : 0.09 * weight
         // Each segment takes the colour of the end it is nearer, so a link
-        // reads as leaving one project and arriving at another.
+        // reads as leaving one project and arriving at another. A faint link
+        // fades toward the ground: toward black it is quiet on the dark map,
+        // but on the light one black is the loudest ink there is (CAIRN-463).
+        const g = palette.bg
+        const mix = (from: number, to: number, t: number, ground: number) => ground + (from + (to - from) * t - ground) * k
         for (let seg = 0; seg < BOW; seg += 1) {
           const t0 = seg / BOW
           const t1 = (seg + 1) / BOW
           const o = (i * BOW + seg) * 6
-          linkCol[o] = (ca.r + (cb.r - ca.r) * t0) * k
-          linkCol[o + 1] = (ca.g + (cb.g - ca.g) * t0) * k
-          linkCol[o + 2] = (ca.b + (cb.b - ca.b) * t0) * k
-          linkCol[o + 3] = (ca.r + (cb.r - ca.r) * t1) * k
-          linkCol[o + 4] = (ca.g + (cb.g - ca.g) * t1) * k
-          linkCol[o + 5] = (ca.b + (cb.b - ca.b) * t1) * k
+          linkCol[o] = mix(ca.r, cb.r, t0, g.r)
+          linkCol[o + 1] = mix(ca.g, cb.g, t0, g.g)
+          linkCol[o + 2] = mix(ca.b, cb.b, t0, g.b)
+          linkCol[o + 3] = mix(ca.r, cb.r, t1, g.r)
+          linkCol[o + 4] = mix(ca.g, cb.g, t1, g.g)
+          linkCol[o + 5] = mix(ca.b, cb.b, t1, g.b)
         }
       })
       linkGeometry.getAttribute('color').needsUpdate = true
@@ -1027,38 +1088,44 @@ export const GraphScene = ({ graph, onHover, focused, spotlight, grouping, colou
      * It is the only place the entity is written down, and without it the
      * coloured regions are a mood rather than a fact.
      */
-    // Biggest first: when two names would land on each other the larger
-    // project keeps its name and the smaller waits until the camera is close
-    // enough for them to part.
-    const labelOrder = groups.map((_, i) => i).sort((a, b) => (groups[b]?.count ?? 0) - (groups[a]?.count ?? 0) || a - b)
-    const crowded = new Set<number>()
+    /**
+     * Every project named, none on another (CAIRN-463).
+     *
+     * This used to hide whichever name collided, so the smaller projects were
+     * simply missing, and before clusters had places of their own every name
+     * piled up in the middle. Now a name that would collide moves to the
+     * nearest clear spot around its cluster (placeLabels, unit-tested at the
+     * default camera), sized by how much the project holds, and it is only
+     * left out when there is truly no room on screen.
+     */
+    const nameOf = (key: string) => (key === GLOBAL ? 'Global' : (titleOf.get(key) ?? key))
+    const boxes = groups.map((g) => labelBox(nameOf(g.key), g.count))
     const drawWorlds = (w: number, h: number) => {
-      crowded.clear()
-      const taken: { x: number; y: number; w: number; h: number }[] = []
-      for (const i of labelOrder) {
+      const items = []
+      for (let i = 0; i < groups.length; i += 1) {
         const g = groups[i]
         if (!g) continue
         projected.set(g.x, g.y, g.z).project(camera)
         if (projected.z <= -1 || projected.z >= 1) continue
-        const box = {
+        const box = boxes[i] as { w: number; h: number }
+        items.push({
+          key: String(i),
           x: (projected.x * 0.5 + 0.5) * w,
           y: (-projected.y * 0.5 + 0.5) * h,
-          w: ((titleOf.get(g.key) ?? g.key).length * 13 + String(g.count).length * 9 + 14),
-          h: 22,
-        }
-        if (taken.some((t) => Math.abs(t.x - box.x) < (t.w + box.w) / 2 && Math.abs(t.y - box.y) < (t.h + box.h) / 2)) {
-          crowded.add(i)
-        } else {
-          taken.push(box)
-        }
+          w: box.w,
+          h: box.h,
+          priority: g.count,
+        })
       }
+      const spots = new Map(
+        placeLabels(items, { width: w, height: h, top: labelCeiling(w) }).placed.map((p) => [Number(p.key), p]),
+      )
       groups.forEach((world, i) => {
-        projected.set(world.x, world.y, world.z).project(camera)
         let span = worldPool[i]
         if (!span) {
           span = document.createElement('span')
-          span.className =
-            'absolute top-0 left-0 whitespace-nowrap text-[0.9375rem] font-semibold uppercase leading-none tracking-[0.22em]'
+          span.className = 'absolute top-0 left-0 whitespace-nowrap font-semibold uppercase leading-none tracking-[0.08em]'
+          span.style.fontSize = `${labelPx(world.count)}px`
           span.appendChild(document.createTextNode(''))
           const tally = document.createElement('i')
           tally.className = 'ml-1.5 text-meta font-medium not-italic tracking-normal opacity-60'
@@ -1066,11 +1133,12 @@ export const GraphScene = ({ graph, onHover, focused, spotlight, grouping, colou
           overlay.appendChild(span)
           worldPool[i] = span
         }
-        if (projected.z <= -1 || projected.z >= 1 || crowded.has(i)) {
+        const spot = spots.get(i)
+        if (!spot) {
           span.style.display = 'none'
           return
         }
-        const name = titleOf.get(world.key) ?? world.key
+        const name = nameOf(world.key)
         const [text, tally] = [span.firstChild as Text, span.lastChild as HTMLElement]
         if (text.data !== name) text.data = name
         const count = String(world.count)
@@ -1078,14 +1146,24 @@ export const GraphScene = ({ graph, onHover, focused, spotlight, grouping, colou
         span.style.color = worldInk(world.key)
         // Knocked out of the ground, like the titles — a coloured word over a
         // coloured haze is the one place on this map contrast can vanish.
-        span.style.textShadow = '0 0 6px var(--bg), 0 0 12px var(--bg)'
+        // A name sits on its own cluster now (CAIRN-463): a tight halo first,
+        // so the dots right under the letters give way too.
+        span.style.textShadow = '0 0 2px var(--bg), 0 0 4px var(--bg), 0 0 8px var(--bg), 0 0 14px var(--bg)'
+        // On white a halo is not enough over a cluster of the same hue: Cal
+        // found the names faint there. A plate of the ground behind the word
+        // is (CAIRN-463, round 2); the dark ground keeps the bare halo.
+        if (!palette.dark) {
+          span.style.background = 'color-mix(in srgb, var(--bg) 82%, transparent)'
+          span.style.padding = '2px 4px'
+          span.style.borderRadius = '4px'
+        }
         // Out of the way the moment anything is being looked at.
-        const spot = spotRef.current
+        const lit = spotRef.current
         const dimmed =
           Boolean(focusedRef.current) ||
-          Boolean(spot && !(spot.kind === grouping && spot.key === world.key))
-        span.style.opacity = dimmed ? '0.25' : '0.72'
-        span.style.transform = `translate3d(${Math.round((projected.x * 0.5 + 0.5) * w)}px, ${Math.round((-projected.y * 0.5 + 0.5) * h)}px, 0) translate(-50%, -50%)`
+          Boolean(lit && !(lit.kind === grouping && lit.key === world.key))
+        span.style.opacity = dimmed ? '0.25' : spot.moved ? '0.8' : palette.dark ? '0.92' : '1'
+        span.style.transform = `translate3d(${spot.left}px, ${spot.top}px, 0)`
         span.style.display = ''
       })
     }
@@ -1157,6 +1235,10 @@ export const GraphScene = ({ graph, onHover, focused, spotlight, grouping, colou
         if (placed.some((b) => bx < b.x + b.w && bx + bw > b.x && c.y < b.y + b.h && c.y + bh > b.y))
           continue
         placed.push({ x: bx, y: c.y, w: bw, h: bh })
+        // The hover card already names the entry under the pointer; a second
+        // floating title over it said the same thing twice (CAIRN-463). Its
+        // place is still kept, so no neighbour's title lands on the node.
+        if (c.node.slug === slug) continue
 
         let span = pool[used]
         if (!span) {
@@ -1399,7 +1481,7 @@ export const GraphScene = ({ graph, onHover, focused, spotlight, grouping, colou
       renderer.dispose()
       canvas.remove()
     }
-  }, [graph, place, groups, grouping, colourBy, arrange, neighbours, open])
+  }, [graph, drawn, place, groups, grouping, colourBy, arrange, neighbours, open])
 
   return (
     <div className="absolute inset-0">

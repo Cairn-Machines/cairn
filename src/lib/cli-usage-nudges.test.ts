@@ -20,7 +20,7 @@ afterEach(async () => {
   await Promise.all(directories.splice(0).map((d) => rm(d, { recursive: true, force: true })))
 })
 
-type Seen = { method: string; path: string; body?: Record<string, unknown> }
+type Seen = { method: string; path: string; body?: Record<string, unknown>; session?: string }
 type Reply = (req: Seen) => unknown
 
 const serve = (reply: Reply, seen: Seen[]) =>
@@ -30,6 +30,8 @@ const serve = (reply: Reply, seen: Seen[]) =>
       req.on('data', (c) => { raw += c })
       req.on('end', () => {
         const entry: Seen = { method: req.method ?? '', path: req.url ?? '' }
+        const session = req.headers['x-cairn-session']
+        if (typeof session === 'string') entry.session = session
         if (raw) try { entry.body = JSON.parse(raw) } catch { /* not json */ }
         seen.push(entry)
         res.writeHead(200, { 'content-type': 'application/json' })
@@ -42,7 +44,7 @@ const serve = (reply: Reply, seen: Seen[]) =>
 
 const RUNTIME_MARKERS = /^(CLAUDECODE|CLAUDE_CODE_|CODEX_|OPENCLAW_|CAIRN_AGENT$|CAIRN_SESSION_ID$)/
 
-const run = async (args: string[], base: string, agent?: string) => {
+const run = async (args: string[], base: string, agent?: string, extra: Record<string, string> = {}) => {
   const home = await mkdtemp(join(tmpdir(), 'cairn-nudge-'))
   directories.push(home)
   // The suite itself usually runs inside Claude Code, so the runtime markers
@@ -51,7 +53,7 @@ const run = async (args: string[], base: string, agent?: string) => {
   for (const name of Object.keys(env)) if (RUNTIME_MARKERS.test(name)) delete env[name]
   return new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
     const child = spawn('node', ['cli/cairn.mjs', ...args], {
-      env: { ...env, HOME: home, CAIRN_BASE_URL: base, CAIRN_API_KEY: 'test-key', ...(agent ? { CAIRN_AGENT: agent } : {}) },
+      env: { ...env, HOME: home, CAIRN_BASE_URL: base, CAIRN_API_KEY: 'test-key', ...(agent ? { CAIRN_AGENT: agent } : {}), ...extra },
     })
     let stdout = ''
     let stderr = ''
@@ -439,5 +441,101 @@ describe('the assignee (CAIRN-310)', () => {
     }), [])
     const { stdout } = await run(['context', '--project', 'ACME'], base)
     expect(stdout).not.toContain('Assigned to you')
+  })
+})
+
+describe('what a task filed or a fact learned while holding work is joined to (CAIRN-463)', () => {
+  const held = [{ number: 5, status: 'doing', claimed_by: 'codex · a@b', project: { key: 'ACME' } }]
+  const posted = (seen: Seen[], path: string) => seen.find((s) => s.method === 'POST' && s.path.endsWith(path))?.body
+
+  it('files a task whose text names the held one as its parent under it, and says so', async () => {
+    const seen: Seen[] = []
+    const base = await serve(addServer({ held }), seen)
+    const { code, stderr } = await run(['add', 'Follow-up to ACME-5: review leftovers', '--project', 'ACME'], base, 'codex')
+    expect(code).toBe(0)
+    expect(posted(seen, '/projects/ACME/tasks')?.parentRef).toBe('ACME-5')
+    expect(stderr).toContain('parent ACME-5')
+    expect(seen.find((s) => s.path.includes('mine=true'))?.path).toContain('limit=100')
+  })
+
+  it('does the same with --no-start, reading the body too, without claiming anything', async () => {
+    const seen: Seen[] = []
+    const base = await serve(addServer({ held }), seen)
+    await run(['add', 'Wire the relay', '--project', 'ACME', '--no-start', '--body', 'Part of ACME-5.'], base, 'claude-code')
+    expect(posted(seen, '/projects/ACME/tasks')?.parentRef).toBe('ACME-5')
+    expect(claims(seen)).toHaveLength(0)
+  })
+
+  it('reads no parent from a mere mention of the held task, nor from a revert of it', async () => {
+    for (const [title, body] of [
+      ['Review leftovers of ACME-5', 'Seen while on ACME-5.'],
+      ['Undo the cache change', 'Reverts the part of ACME-5 that broke the build.'],
+    ]) {
+      const seen: Seen[] = []
+      const base = await serve(addServer({ held }), seen)
+      await run(['add', title!, '--project', 'ACME', '--no-start', '--body', body!], base, 'codex')
+      expect(posted(seen, '/projects/ACME/tasks')?.parentRef).toBeUndefined()
+    }
+  })
+
+  it('only hints when the text does not name the held task, and never guesses', async () => {
+    const seen: Seen[] = []
+    const base = await serve(addServer({ held }), seen)
+    const { stderr } = await run(['add', 'Wire the relay', '--project', 'ACME'], base, 'codex')
+    expect(posted(seen, '/projects/ACME/tasks')?.parentRef).toBeUndefined()
+    expect(stderr).toContain('cairn update ACME-7 --parent ACME-5')
+  })
+
+  it('leaves "part of / follow-up to X" to the server, with no hint', async () => {
+    const seen: Seen[] = []
+    const base = await serve(addServer({ held }), seen)
+    const { stderr } = await run(['add', 'Follow-up to ACME-3: the retry budget', '--project', 'ACME'], base, 'codex')
+    expect(posted(seen, '/projects/ACME/tasks')?.parentRef).toBeUndefined()
+    expect(stderr).not.toContain('--parent ACME-5')
+  })
+
+  it('keeps an explicit --parent, and does not read what is held for it', async () => {
+    const seen: Seen[] = []
+    const base = await serve(addServer({ held }), seen)
+    await run(['add', 'Review leftovers of ACME-5', '--project', 'ACME', '--parent', 'ACME-2', '--no-start'], base, 'codex')
+    expect(posted(seen, '/projects/ACME/tasks')?.parentRef).toBe('ACME-2')
+    expect(seen.some((s) => s.path.includes('mine=true'))).toBe(false)
+  })
+
+  it('learns a fact on the one task held in its project', async () => {
+    const seen: Seen[] = []
+    const base = await serve(addServer({ held }), seen)
+    const { code } = await run(['learn', 'Relay retries are capped', '--project', 'ACME', '--body', 'Three tries, then the queue.'], base, 'codex')
+    expect(code).toBe(0)
+    expect(posted(seen, '/api/v1/knowledge')?.sourceTaskRef).toBe('ACME-5')
+  })
+
+  it('reads a page wide enough to see every task held, and counts only open ones', async () => {
+    const seen: Seen[] = []
+    const closed = { number: 4, status: 'done', claimed_by: 'codex · a@b', project: { key: 'ACME' } }
+    const base = await serve(addServer({ held: [closed, ...held] }), seen)
+    await run(['learn', 'Relay retries are capped', '--project', 'ACME', '--body', 'Three tries.'], base, 'codex')
+    expect(seen.find((s) => s.path.includes('mine=true'))?.path).toContain('limit=100')
+    expect(posted(seen, '/api/v1/knowledge')?.sourceTaskRef).toBe('ACME-5')
+  })
+
+  it('names no task when two are held, or when --task names one', async () => {
+    const two = [...held, { number: 6, status: 'doing', claimed_by: 'codex · a@b', project: { key: 'ACME' } }]
+    const seen: Seen[] = []
+    const base = await serve(addServer({ held: two }), seen)
+    await run(['learn', 'Relay retries are capped', '--project', 'ACME', '--body', 'Three tries.'], base, 'codex')
+    expect(posted(seen, '/api/v1/knowledge')?.sourceTaskRef).toBeUndefined()
+
+    const seen2: Seen[] = []
+    const base2 = await serve(addServer({ held }), seen2)
+    await run(['learn', 'Relay retries are capped', '--project', 'ACME', '--body', 'Three tries.', '--task', 'ACME-1'], base2, 'codex')
+    expect(posted(seen2, '/api/v1/knowledge')?.sourceTaskRef).toBe('ACME-1')
+  })
+
+  it('sends a Codex thread as the session, so its claims and facts find each other', async () => {
+    const seen: Seen[] = []
+    const base = await serve(addServer(), seen)
+    await run(['add', 'Wire the relay', '--project', 'ACME', '--no-start'], base, 'codex', { CODEX_THREAD_ID: 'thread-0193' })
+    expect(seen.find((s) => s.method === 'POST')?.session).toBe('thread-0193')
   })
 })

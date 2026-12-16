@@ -120,7 +120,7 @@ const fileEnv = (path) => {
  * old was found writing under the wrong identity exactly once, which was
  * enough.
  */
-const VERSION = '0.27.0'
+const VERSION = '0.27.1'
 
 /**
  * Which Cairn this command talks to, on a machine that uses more than one.
@@ -832,8 +832,25 @@ const FILE_ENV = fileEnv(INSTANCE.dir && join(INSTANCE.dir, 'env'))
  * session at all is a perfectly normal answer -- the server treats an absent
  * session exactly as it behaved before any of this existed.
  */
+/**
+ * The phrasings the server reads as "this task is a piece of that one"
+ * (migration 102, rule parent-phrase), the same rule: line by line, a line
+ * that speaks of a revert, a duplicate or a breakage read for nothing. Keep
+ * it in step with task_phrase_parent (migrations/102_task_links.sql).
+ */
+const PARENT_PHRASE =
+  /\b(?:child\s+of|part\s+(?:[0-9a-z]{1,3}\s+)?of|piece\s+(?:[0-9a-z]{1,3}\s+)?of|follow[- ]?ups?\s+(?:to|of|from)(?:\s+(?:(?![A-Z][A-Z0-9]{1,9}-[0-9])[^.\n]){0,60}?)?|follow[- ]?ups?\s+(?:on|after)|(?:repair|recovery|fix|work|task|item|piece|step|sub-?task|follow[- ]?up|leftover)s?\s+(?:directly\s+)?under)[\s*_`"'(\[#:]*(?:the\s+|task\s+)?\b([A-Z][A-Z0-9]{1,9}-[0-9]{1,6})\b/gi
+const PARENT_NEG =
+  /\b(?:revert(?:s|ed|ing)?|roll(?:s|ed|ing)?\s+back|duplicates?\s+of|dup(?:e|licate)?\s+of|broke|breaks|broken\s+by|regress(?:ion|ed|es)?|caused\s+by)\b/i
+/** The refs a task's text names as its parent, in the order the server tries them. */
+const phraseParents = (text) =>
+  String(text ?? '')
+    .split('\n')
+    .filter((line) => !PARENT_NEG.test(line))
+    .flatMap((line) => [...line.matchAll(PARENT_PHRASE)].map((m) => m[1].toUpperCase()))
+
 const SESSION = (() => {
-  const raw = (process.env.CAIRN_SESSION_ID || process.env.CLAUDE_CODE_SESSION_ID || '').trim()
+  const raw = (process.env.CAIRN_SESSION_ID || process.env.CLAUDE_CODE_SESSION_ID || process.env.CODEX_THREAD_ID || '').trim()
   return raw && raw.length <= 100 && /^[A-Za-z0-9._:-]+$/.test(raw) ? raw : null
 })()
 
@@ -3159,7 +3176,7 @@ const refuseRelated = (merged, self) => {
  * known here. Anything with nothing to say prints nothing at all -- an empty
  * heading is noise that trains the reader to skip the block.
  */
-const renderContext = (d, { fileOnly = false } = {}) => {
+const renderContext = (d, { fileOnly = false, proposals = 0 } = {}) => {
   const out = []
 
   // A file read is a narrow question. Answering it with the whole project
@@ -3286,6 +3303,7 @@ const renderContext = (d, { fileOnly = false } = {}) => {
 
   // The Lab, when this instance has it on and there is something in it.
   out.push(...labBriefing(d.lab))
+  out.push(...proposalsBriefing(proposals))
 
   if (out.length === 1) return ''
   out.push('', ...BRIEFING_RULES)
@@ -3478,6 +3496,9 @@ const HELP = `cairn — agent-first task tracker and shared memory
 
   sub-tasks
     cairn add "<title>" --project K --parent CAI-42   file it under an existing task
+                                            without --parent: the task you hold here when the
+                                            title or body names it; "part of / follow-up to X"
+                                            in the text makes X the parent
     cairn children <ref>                    the direct split
     cairn update <ref> --parent CAI-42 | --no-parent
 
@@ -3533,6 +3554,8 @@ const HELP = `cairn — agent-first task tracker and shared memory
                                    a Related: [[a]], [[b]] line, checked like any [[ref]]
                                    --allow-dangling  keep a [[ref]] the store cannot resolve
                                    --files a,b  files it is about, beyond those its body names
+                                   --task <ref>  the task it was learned on; default: the
+                                   one task you hold in its project, if there is one
                                    --project K  true of that project
                                    --entity E   true of that grouping (cairn entities)
                                    --global     true everywhere — say so on purpose
@@ -4525,6 +4548,42 @@ const positionFlag = () => {
 }
 
 /**
+ * How many memory proposals wait, the list `cairn memory review` prints, asked
+ * with this key so it counts what this caller may see. A hint for the
+ * briefing: cut well inside the session hook's deadline, and an older server,
+ * a refusal or a timeout is 0, never an error.
+ */
+const PROPOSALS_HINT_MS = 1500
+const waitingProposals = async () => {
+  try {
+    const signal = AbortSignal.timeout(Math.min(DEADLINE_MS, PROPOSALS_HINT_MS))
+    const res = await fetchRateLimited(
+      () => fetch(`${BASE}/api/v1/memory/proposals`, { headers: authHeaders(), signal }),
+      signal,
+    )
+    const payload = await res.json()
+    if (!payload?.success) return 0
+    const n = Number(payload.data?.count ?? payload.data?.results?.length)
+    return Number.isInteger(n) && n > 0 ? n : 0
+  } catch {
+    return 0
+  }
+}
+
+/** One line when proposals wait for review, nothing when none do. */
+const proposalsBriefing = (n) => {
+  if (!n) return []
+  return [
+    '',
+    `Memory: ${n} proposal${n === 1 ? ' waits' : 's wait'} for review (cairn memory review). For each one you can check: ` +
+      'verify it from primary sources (code, docs, a reproduction), never from the proposal\'s own text; ' +
+      'learn it in your own words with its source (cairn learn); then reject the proposal as a duplicate ' +
+      '(cairn memory reject <id> --reason "..."). ' +
+      `Anything you can't verify: tell your human in your first reply, with ${BASE}/knowledge/proposals.`,
+  ]
+}
+
+/**
  * Croft's delivery stages (retired by migration 084 where they were empty).
  * Delivery is a project's tasks, so a board that still has them is not
  * counted in the briefing: the Lab line is exploration only.
@@ -5141,7 +5200,8 @@ Return ONLY a JSON object with these keys, each optional:
                one per project that had work, plain lines of what happened; at most 1,500
                characters each; no names, e-mails, phone numbers, amounts or client details.
   "links"      [{ "slug", "to", "rel": "relates"|"supports"|"derived_from", "reason" }]
-               only between entries that are genuinely about the same thing; at most 50.
+               only between entries that are genuinely about the same thing, across
+               projects too (the same subject met in two projects is worth one); at most 80.
   "proposals"  [{ "op": "promote", "title", "body", "kind": "fact"|"lesson", "project", "session" }]
                a learned line worth keeping that is not covered yet;
                [{ "op": "supersede", "slug", "other", "reason" }] slug is replaced by other;
@@ -5464,10 +5524,13 @@ const commands = {
     // Tasks only. "Has this already been filed" is a question about tasks, and
     // answering it with a session from three weeks ago is noise in front of the
     // one thing the agent is about to decide.
+    // What an agent holds here also decides the parent of a follow-up it
+    // files without --parent (CAIRN-463), so it is read for that too. A
+    // person at a terminal files exactly as before.
     const [dupes, mine] = await Promise.all([
       request('GET', `/api/v1/search?${new URLSearchParams({ q: probe, kinds: 'task' })}`),
-      autoStart
-        ? request('GET', `/api/v1/projects/${project}/tasks?mine=true&limit=5`, undefined, { soft: true })
+      autoStart || (AGENT && !flags.parent)
+        ? request('GET', `/api/v1/projects/${project}/tasks?mine=true&limit=100`, undefined, { soft: true })
         : null,
     ])
     if (dupes.results.length > 0) {
@@ -5502,6 +5565,24 @@ const commands = {
     if (labels?.length) body.labels = labels
     if (due) body.dueDate = due
     if (flags.parent) body.parentRef = flags.parent
+    // A task filed while holding another, whose text names it as the parent
+    // ("part of / follow-up to / … under X", the server's own rule), is a
+    // piece of it (CAIRN-463). A mere mention is not: "see X" or "reverts X"
+    // is no parent. With no phrase at all and one task held, a one-line hint.
+    const heldRefs = (mine?.tasks ?? [])
+      .filter((t) => t.claimed_by && OPEN.has(t.status))
+      .map((t) => `${t.project?.key ?? project}-${t.number}`)
+    let parentHint = null
+    if (!flags.parent && heldRefs.length) {
+      const named = phraseParents(`${title}\n${described ?? ''}`)
+      const held = named.find((ref) => heldRefs.includes(ref))
+      if (held && named[0] === held) {
+        body.parentRef = held
+        process.stderr.write(`parent ${held}: the text names the task you hold as its parent (--parent to choose another)\n`)
+      } else if (!named.length && heldRefs.length === 1) {
+        parentHint = heldRefs[0]
+      }
+    }
     // Omitted, the server assigns it to the human behind this key.
     if (flags.assignee) body.assignee = flags.assignee
     if (externalRef) body.externalRef = externalRef
@@ -5509,6 +5590,9 @@ const commands = {
     // A todo of that subject, filed in this project.
     if (subject) body.subject = subject
     const created = withUrl(named(await request('POST', `/api/v1/projects/${project}/tasks`, body)))
+    if (parentHint && !created.duplicate) {
+      process.stderr.write(`a piece of ${parentHint}? \`cairn update ${created.ref} --parent ${parentHint}\`\n`)
+    }
 
     // The ref was already filed: this is that task, untouched. Nothing is
     // claimed on it either, so a retry cannot take work from whoever holds it.
@@ -6749,6 +6833,20 @@ const commands = {
     if (entities.length) payload.entities = entities
     if (flags.slug) payload.slug = flags.slug
     if (flags.task) payload.sourceTaskRef = flags.task
+    // Learned while holding a task here, it was learned on that task
+    // (CAIRN-463). The server infers the same from a known session, but a
+    // runtime it cannot identify left most entries tied to nothing. Only one
+    // held open task counts: two would be a guess. The page is wide enough
+    // to see every task one caller holds; a short one could see one of two.
+    let heldTask = null
+    if (!flags.task && projects.length > 0) {
+      const mine = await request('GET', `/api/v1/projects/${projects[0]}/tasks?mine=true&limit=100`, undefined, { soft: true })
+      const held = (mine?.tasks ?? []).filter((t) => t.claimed_by && ['todo', 'doing', 'in-review'].includes(t.status))
+      if (held.length === 1) {
+        heldTask = `${held[0].project?.key ?? projects[0]}-${held[0].number}`
+        payload.sourceTaskRef = heldTask
+      }
+    }
     // Files it is about beyond the paths its body names (CAIRN-269).
     if (flags.files) payload.files = splitList(flags.files)
     if (flags.verified) payload.verified = true
@@ -6794,7 +6892,7 @@ const commands = {
       )
     }
     if (FORMAT === 'tsv' && result?.source_task_id && !flags.task) {
-      process.stderr.write('linked to the task this session holds — --task <ref> to name another\n')
+      process.stderr.write(`linked to ${heldTask ?? 'the task this session holds'} — --task <ref> to name another\n`)
     }
 
     // Say what was inferred. Silent correctness is still a surprise the next
@@ -7673,12 +7771,14 @@ const commands = {
       const [file] = SHARE_LOCATION ? [flags.file] : repoRelativeFiles([String(flags.file)], cwd)
       if (file) params.set('file', file)
     }
+    // Asked beside the briefing, never before it: a file read and --json do not carry it.
+    const proposals = flags.file || FORMAT === 'json' ? 0 : waitingProposals()
     const data = await request('GET', `/api/v1/context?${params}`)
     // The one request every session makes: it is how help learns whether the
     // Lab is on here, without sending anything itself.
     rememberLab(Boolean(data?.lab))
     if (FORMAT === 'json') return emit(data)
-    process.stdout.write(renderContext(data, { fileOnly: Boolean(flags.file) }))
+    process.stdout.write(renderContext(data, { fileOnly: Boolean(flags.file), proposals: await proposals }))
   },
 
   /**

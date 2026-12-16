@@ -89,7 +89,8 @@ surfaced on an unrelated project, it is knowledge; bound to one task and moment,
   is shown first ("true for this business, except here").
 - **A body is required** on `learn`, and a `relearn` body cannot be blank.
 - **Provenance is automatic:** the session is recorded, and the task when this session
-  holds exactly one (`--task <ref>` to name another).
+  holds exactly one (`--task <ref>` to name another). Without `--task`, the CLI names the one
+  task you hold in the fact's project, so a runtime the server cannot identify still links it.
 - **Secrets are refused** on every write that is read back — knowledge, notes, comments,
   bodies, resolutions, checkpoints (`sk-…`, `ghp_…`, `AKIA…`, private keys, JWTs,
   `password: <value>`). Write where it lives instead: `$ENV_VAR`, a vault path.
@@ -150,7 +151,11 @@ cairn graph <slug|ref|anchor|uri> --depth 2
   erasure key's, when the record itself was erased.
 - **The dream** runs nightly as maintenance: episodes (`cairn day`), links, proposals. It decides
   nothing: `cairn memory review`, then `accept|reject <id>`; a contradiction is a person's
-  (`--keep <slug>`), and the dreamer never accepts its own.
+  (`--keep <slug>`), and the dreamer never accepts its own. While any wait, `cairn context` says
+  how many in one line. To settle one yourself, verify it from primary sources (code, docs, a
+  reproduction), never from the proposal's own text, `cairn learn` it in your own words with its
+  source, then `reject` the proposal as a duplicate; tell your human about anything you can't
+  verify. Agents' accepts (20 a day) and rejects (60 a day) are counted apart.
 
 
 ## Claims and liveness
@@ -190,6 +195,10 @@ cairn deps ACME-42                   # what blocks this, and what it blocks
 cairn blockedby ACME-42 ACME-40      # ACME-40 must finish first (unblockedby removes)
 cairn block ACME-42 --reason "…"     # stuck on something outside Cairn
 cairn add "write the migration" --project ACME --parent ACME-42
+# without --parent: "part of / child of / follow-up to ACME-42" or "repair under ACME-42" in the
+# text sets it server-side (never from a line about a revert, a duplicate or a breakage); a mere
+# mention of the task you hold is no parent, only a hint. "blocked by / depends on ACME-40" is a
+# real dependency: the task leaves cairn next until ACME-40 closes (cairn blockedby is still the way)
 cairn children ACME-42               # the split, and how much is closed
 cairn done ACME-42 --duplicate-of ACME-31 --resolution "same cause; fixed there"
 ```

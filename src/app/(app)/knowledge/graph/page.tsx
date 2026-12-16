@@ -1,3 +1,4 @@
+import { Suspense } from 'react'
 import type { Metadata } from 'next'
 import { redirect } from 'next/navigation'
 import Link from 'next/link'
@@ -12,7 +13,7 @@ import { MemoryRefusal } from '@/lib/api/memory'
 import { filterKinds } from '@/lib/memory-graph-layout'
 import { MEMORY_KINDS } from '@/schemas/memory'
 import { Button, Checkbox, Input, Select } from '@/components/ui/control'
-import { GraphView } from './graph-view'
+import { GraphLoader } from './graph-loader'
 import { AroundView } from './around-view'
 
 export const dynamic = 'force-dynamic'
@@ -99,29 +100,29 @@ const AroundPage = async ({ around, depth, kinds }: { around: string; depth: num
   )
 }
 
-const KnowledgeGraphPage = async ({
-  searchParams,
-}: {
-  searchParams: Promise<{ around?: string; depth?: string; kinds?: string | string[] }>
-}) => {
-  const user = await currentUser()
-  if (!user) redirect('/login')
-
-  const params = await searchParams
-  const around = params.around?.trim()
-  if (around) {
-    const depth = Math.min(Math.max(Number(params.depth) || 1, 1), 3)
-    const raw = Array.isArray(params.kinds) ? params.kinds : params.kinds ? params.kinds.split(',') : []
-    const kinds = raw.filter((k) => (MEMORY_KINDS as readonly string[]).includes(k))
-    return <AroundPage around={around} depth={depth} kinds={kinds.length === MEMORY_KINDS.length ? [] : kinds} />
-  }
-
+/**
+ * The figures and the map, streamed after the page's frame: on the first
+ * request of a process the graph is built here, and the header and the frame
+ * do not wait for it (CAIRN-463).
+ */
+const MapBody = async () => {
   const graph = await knowledgeGraph()
   const { stats } = graph
 
+  const kinds = stats.kinds ?? {}
+  const betweenEntries = (kinds.reference ?? 0) + (kinds.guess ?? 0) + (kinds.link ?? 0) + (kinds.dream ?? 0)
+  const junctions = graph.junctions?.length ?? 0
   const figures: [string, string, string][] = [
-    [`${stats.entries}`, 'entries', `${stats.withReferences} reference another`],
-    [`${graph.edges.length}`, 'links', `${stats.resolved} references resolve`],
+    [
+      `${stats.entries}`,
+      'entries',
+      stats.truncated
+        ? `the ${stats.shown} most recent are drawn`
+        : junctions > 0
+          ? `${junctions} tasks and others join them`
+          : `${stats.withReferences} reference another`,
+    ],
+    [`${graph.edges.length}`, 'links', `${betweenEntries} between entries, the rest through work`],
     [
       `${stats.islands}`,
       stats.islands === 1 ? 'island' : 'islands',
@@ -138,6 +139,58 @@ const KnowledgeGraphPage = async ({
       stats.dangling > 0 ? `${stats.dangling} references point at them` : '',
     ],
   ]
+
+
+  return (
+    <>
+        {/* Five instruments over the map: flat tiles, each a label, a reading
+            and what the reading means. */}
+        <dl className="grid shrink-0 grid-cols-2 gap-1.5 px-2.5 py-2 sm:grid-cols-3 md:px-4 lg:grid-cols-5">
+          {figures.map(([value, label, note]) => (
+            <div
+              key={label}
+              className="border-border bg-surface min-w-0 rounded-lg border px-3 py-1.5"
+            >
+              <dt className="text-fg-subtle text-label font-medium tracking-[0.08em] uppercase">
+                {label}
+              </dt>
+              <dd className="font-display text-fg text-[1.15rem] leading-tight font-medium tracking-tight tabular-nums">
+                {value}
+              </dd>
+              {note ? <p className="text-fg-subtle text-meta">{note}</p> : null}
+            </div>
+          ))}
+        </dl>
+
+        <div className="border-border/70 min-h-0 flex-1 border-t">
+          <GraphLoader version={graph.version ?? ''} entries={stats.shown ?? stats.entries} />
+        </div>
+    </>
+  )
+}
+
+const MapPending = () => (
+  <div className="border-border/70 text-fg-subtle flex min-h-0 flex-1 items-center justify-center border-t text-meta">
+    Drawing the map…
+  </div>
+)
+
+const KnowledgeGraphPage = async ({
+  searchParams,
+}: {
+  searchParams: Promise<{ around?: string; depth?: string; kinds?: string | string[] }>
+}) => {
+  const user = await currentUser()
+  if (!user) redirect('/login')
+
+  const params = await searchParams
+  const around = params.around?.trim()
+  if (around) {
+    const depth = Math.min(Math.max(Number(params.depth) || 1, 1), 3)
+    const raw = Array.isArray(params.kinds) ? params.kinds : params.kinds ? params.kinds.split(',') : []
+    const kinds = raw.filter((k) => (MEMORY_KINDS as readonly string[]).includes(k))
+    return <AroundPage around={around} depth={depth} kinds={kinds.length === MEMORY_KINDS.length ? [] : kinds} />
+  }
 
   return (
     <div className="flex h-dvh flex-col overflow-hidden">
@@ -170,28 +223,9 @@ const KnowledgeGraphPage = async ({
         </form>
       </header>
 
-      {/* Five instruments over the map: flat tiles, each a label, a reading
-          and what the reading means. */}
-      <dl className="grid shrink-0 grid-cols-2 gap-1.5 px-2.5 py-2 sm:grid-cols-3 md:px-4 lg:grid-cols-5">
-        {figures.map(([value, label, note]) => (
-          <div
-            key={label}
-            className="border-border bg-surface min-w-0 rounded-lg border px-3 py-1.5"
-          >
-            <dt className="text-fg-subtle text-label font-medium tracking-[0.08em] uppercase">
-              {label}
-            </dt>
-            <dd className="font-display text-fg text-[1.15rem] leading-tight font-medium tracking-tight tabular-nums">
-              {value}
-            </dd>
-            {note ? <p className="text-fg-subtle text-meta">{note}</p> : null}
-          </div>
-        ))}
-      </dl>
-
-      <div className="border-border/70 min-h-0 flex-1 border-t">
-        <GraphView graph={graph} />
-      </div>
+      <Suspense fallback={<MapPending />}>
+        <MapBody />
+      </Suspense>
     </div>
   )
 }

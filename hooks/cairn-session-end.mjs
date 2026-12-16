@@ -86,6 +86,22 @@ const PATH_KEYS = ['file_path', 'notebook_path', 'path']
  * file work through heredocs and sed -- which is most shell-heavy work --
  * recorded two files out of thirty until this existed.
  */
+/**
+ * The shell commands a REPL-mode script runs, and nothing else of it: a
+ * `$\`…\`` template, `$('…')`, or a `command: '…'` handed to a tool. The
+ * rest is JavaScript, where a ref in a comment or a string is a mention and a
+ * dotted name is not a file (CAIRN-463).
+ */
+const SHELL_TEMPLATE = /\$`((?:\\[\s\S]|\$\{(?:[^{}]|\{[^{}]*\})*\}|[^`\\])*)`/g
+const SHELL_STRING = /(?:\$\(\s*|\bcommand\s*:\s*)(['"`])((?:\\[\s\S]|(?!\1)[^\\])*)\1/g
+// edit('path', …) and write('path', …) with the path written out: the files a script changes.
+const SCRIPT_WRITE = /\b(?:edit|write)\(\s*(['"`])([^'"`$\n]+)\1/g
+export const shellCallsIn = (code) => [
+  ...[...code.matchAll(SHELL_TEMPLATE)].map((m) => m[1]),
+  ...[...code.matchAll(SHELL_STRING)].map((m) => m[2]),
+]
+export const scriptWritesIn = (code) => [...code.matchAll(SCRIPT_WRITE)].map((m) => m[2])
+
 const SHELL_PATH = /(?:^|[\s'"=(])((?:[\w.@-]+\/)+[\w.@-]+\.(?:ts|tsx|js|jsx|mjs|cjs|sql|py|rb|go|rs|java|kt|swift|sh|yml|yaml|json|toml|md|css|scss|html))\b/g
 
 const readStdin = async () => {
@@ -335,14 +351,22 @@ const parseTranscript = async (path) => {
       }
       // Edits arrive as a batch on MultiEdit; the path is still file_path.
       // A command the agent actually ran is evidence of work, unlike prose.
-      if (typeof input.command === 'string') {
-        for (const m of input.command.matchAll(TASK_REF)) out.refs.add(m[0])
-        for (const m of input.command.matchAll(SHELL_PATH)) out.files.add(m[1])
+      // In Claude Code's REPL mode the commands are inside a script
+      // (`{name: 'REPL', input: {code}}`), and so are the paths it edits:
+      // without reading it, a code-mode session linked to no task (CAIRN-463).
+      // Only its shell calls are read as commands, never the JavaScript.
+      const script = block.name === 'REPL' && typeof input.code === 'string' ? input.code : ''
+      for (const path of scriptWritesIn(script)) out.files.add(path)
+      const ran = [input.command, ...shellCallsIn(script)]
+      for (const command of ran) {
+        if (typeof command !== 'string') continue
+        for (const m of command.matchAll(TASK_REF)) out.refs.add(m[0])
+        for (const m of command.matchAll(SHELL_PATH)) out.files.add(m[1])
 
         // Strongest evidence there is: a cairn command naming a ref is this
         // session acting on that task, not mentioning it. When any exist, they
         // are the answer -- a long session quotes far more refs than it works.
-        for (const line of input.command.split('\n')) {
+        for (const line of command.split('\n')) {
           if (!/\bcairn\s+\w/.test(line)) continue
           for (const m of line.matchAll(TASK_REF)) out.actedOn.add(m[0])
         }

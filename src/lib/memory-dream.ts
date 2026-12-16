@@ -11,7 +11,7 @@
 export const EPISODE_MAX_CHARS = 1500
 export const NIGHT_CAPS = {
   episodes: 40,
-  links: 50,
+  links: 80,
   promote: 40,
   supersede: 20,
   contradiction: 20,

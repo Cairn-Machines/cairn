@@ -9,6 +9,121 @@ out under **Breaking** with what to do about it.
 
 ## [Unreleased]
 
+## [0.27.1] — 2026-12-16
+
+### Added
+
+- **The briefing names waiting memory proposals.** `cairn context` asks the list `cairn memory
+  review` prints, beside the briefing and cut at 1.5 s, and adds one line when it is not empty: how
+  many wait, and for each one the agent can check, verify it from primary sources (code, docs, a
+  reproduction), never from the proposal's own text, learn it in its own words with its source
+  (`cairn learn`), then reject the proposal as a duplicate (`cairn memory reject`); anything it
+  can't verify goes to its human with `<url>/knowledge/proposals`. Nothing when none wait; a
+  refusal, an older server or a timeout prints nothing more. Agents' accepts (20 a day) and
+  rejects (60 a day) are now counted apart, so duplicates rejected after a learn never use up the
+  accepts a supersede or an archive needs.
+- **More of what is written becomes a link, each with its rule** (CAIRN-463). `knowledge_links`
+  gains a `rule`: `wiki` (`[[slug]]` in a title or body), `wiki-guess` (a near miss read as the
+  one entry it can only mean), `task-ref` (a task ref, retired keys too), `subject-ref`
+  (`LAB-n`), `anchor-uri` (an anchor's URI written in the text) and `note-mention` (an entry's
+  slug written in a task's note or comment). A task title naming another task is a task mention
+  (`source: title`). A task ref through a retired key counts only for a task filed before the key
+  was retired, as the app reads it. A body link and a note's mention of the same entry and task
+  share one row: when one goes, the other is written back. Migration 100 installs the rules and
+  101 the backfill, which runs only by hand (see Upgrading).
+- **The dream walks the backlog.** It is offered every entry joined to no other entry, newest
+  first then a stable daily order, up to 80 a night, and asked for links across projects too.
+- **Vitals: « Is the memory joined up ».** Entries joined to nothing, entries joined to no other
+  entry, references to nothing, and the links written in the window per source.
+- **The knowledge map draws every join** (CAIRN-463). Beside `[[slug]]` references it draws every
+  link the reader may see, with its kind (between entries, by the dream, to an anchor, to a task,
+  task to task), and the tasks, subjects and sessions that join entries as small nodes. The map is
+  laid out by project on the server, each project a named region sized by its entries, Global its
+  own; names never overlap and stay clear of the controls at 1440 and 390. Only an entry joined to
+  nothing at all sits on the ring around it, and `cairn gaps` counts the same. The map comes from
+  `GET /api/v1/knowledge/map` (packed, versioned by the build, the map's code and the latest
+  write to every table it reads, never cached past a deploy, capped at 12000 nodes). When the
+  store moves, the map already built is served while the next one is built behind it, at most one
+  build every 30 s, its layout handing the event loop back as it goes and its queries two at a
+  time; the page's frame no longer waits for it. A person's own memory and an agent's lessons are
+  not on the map, as recall hands them only to their owner.
+- **Tasks are joined the way their own text says** (CAIRN-463). Each rule writes under its own
+  name: `parent-phrase` (« part of / child of / piece of / follow-up to|of|from X », « follow-up
+  on|after X » with the ref right after, « <repair|fix|work|piece|step|…> under X » makes X the
+  parent of a task that has none, and brings X's subject as `--parent` does; never from a line
+  that says revert, duplicate of, broke or regression; `tasks.parent_rule` says so, and
+  reparenting by hand clears it; across projects too), `follows-phrase` (the same phrase naming
+  another task than the parent: a `follows` row in the new `task_links`), `blocked-phrase`
+  (« blocked by / depends on X » as a dependency, not its negation, not « after X »),
+  `checkpoint` (a task ref in a checkpoint is a mention, the automatic « still held » one
+  excepted) and `session-text-ref` (a task named in a session's request or completed summary and
+  not in its `task_refs`, in the new `session_mentions`, a field naming more than 30 refs
+  ignored; never read by the end-of-session checkpoint). The phrase rules run when a task is
+  created; migration 102 installs them and the backfill, which runs only by hand. Same branch and
+  similar titles are not rules: too many false positives.
+- **« depends on X » in a task's text is now a real dependency.** A task whose description says
+  « blocked by X » or « depends on X » waits on X: it leaves `cairn next` and the ready lists
+  while X is open, exactly as `cairn blockedby` would do. On the production copy the backfill
+  writes 39 of them; `cairn unblockedby` removes one, for good.
+- **No loops, and what a person undid stays undone.** The database refuses a parent or a
+  dependency that closes a loop, whoever writes it (`tasks_parent_no_loop`,
+  `task_deps_no_loop`; the API answers « That would create a cycle »), and `task_is_descendant`
+  stops on a loop instead of running to the statement timeout. A parent removed or replaced by
+  hand, a dependency or a follow-up deleted, is kept in `task_link_tombstones`, and no rule
+  writes it again.
+- **Around and the map draw mentions.** A task's mentions are a weighted « mentions » edge in Around
+  and a task-to-task join on the map, except from a task naming more than 30 others (a supervisor
+  log, a sweep). Around also draws follow-ups and the sessions that worked on a task or named it.
+  Vitals counts the tasks joined to nothing.
+- **`cairn add` while holding a task** files a task whose title or body names the held task as
+  its parent (the server's phrase rules, not any mention of it) under it, and otherwise, with one
+  task held and no parent phrase, prints the `cairn update <ref> --parent <held>` line, for an
+  agent runtime; `cairn learn` names the task you hold in the fact's project when `--task` is not
+  given and you hold exactly one there, and its help documents `--task`. A Codex thread
+  (`CODEX_THREAD_ID`) is sent as the session.
+
+### Fixed
+
+- **Code-mode sessions link to their tasks.** The session-end hook reads the shell calls inside
+  Claude Code REPL scripts (`$\`…\``, `$('…')`, `command: '…'`) and the files their `edit` and
+  `write` calls name, never the JavaScript around them.
+- **Around** draws only active entries (the one asked about excepted), as the map does, counts a
+  hub of mentions once instead of once per row, and sets every label whole, on as many lines as it
+  needs, outward from its node and clear of the centre's label and of every other label.
+- Removing a link by hand leaves a note's mention alone, as it leaves a body's link: both belong
+  to their text. Vitals counts links by when they were written, not by the date of their text.
+- **The map's toolbar wraps** instead of laying the project picker under the Spatial/Flat toggle at
+  390 and the hint under the search at 1440; hovering names the entry once (the card), not twice;
+  project names in light mode sit on a plate of the ground and read over their own cluster.
+
+### Upgrading
+
+The migrations install the rules and change nothing already written. The backfill is a separate
+step, run by hand after the deploy:
+
+1. Deploy (migrations 100 to 103 run: functions, triggers, columns, `task_link_tombstones`).
+2. `DATABASE_URL=… node scripts/links-backfill.mjs --dry-run`: the counts per rule, before and
+   after, and what it skipped (« undone by a person », « would make a loop »), then a rollback.
+3. `DATABASE_URL=… node scripts/links-backfill.mjs`: the same, written. Rerunning it changes
+   nothing.
+4. Check: `psql "$DATABASE_URL" -f scripts/links-loops.sql` prints 0 for every loop; then the
+   map, Around on a few tasks, and Vitals.
+
+Rollback, by rule, nothing a person wrote touched:
+
+```sql
+-- Every row 102's rules wrote (phrase parents, phrase dependencies, follow-ups, checkpoint and
+-- session mentions), with no tombstone left behind:
+select * from task_links_undo();      -- or: node scripts/links-backfill.mjs --undo [--dry-run]
+-- Stop the rules writing more (the loop guards and tombstones stay: they only refuse loops):
+drop trigger if exists tasks_parent_from_phrase on tasks;
+drop trigger if exists tasks_follows_from_phrase on tasks;
+drop trigger if exists session_mentions_sync on sessions;
+-- 100's links from task notes, if they must go too (the next edit of a note writes them again
+-- unless its triggers are dropped: knowledge_mentions_note_*, knowledge_mentions_comment_*):
+delete from knowledge_links where origin = 'mention';
+```
+
 ## [0.27.0] — 2026-12-15
 
 ### Added
@@ -2431,7 +2546,9 @@ which it became something somebody else could reasonably run.
   vitals, sweep transcripts from runtimes that have no session-end event.
 - Backup and restore-drill scripts, because an untested backup is not a backup.
 
-[Unreleased]: https://github.com/montytorr/cairn/compare/v0.26.3...HEAD
+[Unreleased]: https://github.com/montytorr/cairn/compare/v0.27.1...HEAD
+[0.27.1]: https://github.com/montytorr/cairn/compare/v0.27.0...v0.27.1
+[0.27.0]: https://github.com/montytorr/cairn/compare/v0.26.3...v0.27.0
 [0.26.3]: https://github.com/montytorr/cairn/compare/v0.26.2...v0.26.3
 [0.26.2]: https://github.com/montytorr/cairn/compare/v0.26.1...v0.26.2
 [0.26.1]: https://github.com/montytorr/cairn/compare/v0.26.0...v0.26.1

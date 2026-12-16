@@ -13,6 +13,7 @@ import {
   type Vitals,
   type WorkShape,
 } from '@/lib/api/vitals'
+import { readLinkingHealth, type LinkingHealth } from '@/lib/api/linking-health'
 import { MobileNavButton } from '@/components/mobile-nav-context'
 import { EmptyState } from '@/components/empty-state'
 import { cn } from '@/lib/utils'
@@ -196,10 +197,11 @@ const VitalsPage = async ({
   // the whole page — the memory block's failure took the vital signs down
   // with it, which contradicts the API, where `memory: null` exists so that
   // one unanswerable question does not stop the others being answered.
-  const [vitalsRead, workRead, memoryRead] = await Promise.allSettled([
+  const [vitalsRead, workRead, memoryRead, linkingRead] = await Promise.allSettled([
     readVitalsFor(user.id, hours),
     readWorkShapeFor(user.id, hours),
     readMemoryUseFor(user.id, hours),
+    readLinkingHealth(hours),
   ])
   const value = <T,>(r: PromiseSettledResult<T>): T | null =>
     r.status === 'fulfilled' ? r.value : null
@@ -210,10 +212,12 @@ const VitalsPage = async ({
   const vitals: Vitals | null = value(vitalsRead)
   const work: WorkShape | null = value(workRead)
   const memory: MemoryUse | null = value(memoryRead)
+  const linking: LinkingHealth | null = value(linkingRead)
   const failures = [
     reason(vitalsRead, 'Vital signs'),
     reason(workRead, 'Where work is stuck'),
     reason(memoryRead, 'Is the memory being read'),
+    reason(linkingRead, 'Is the memory joined up'),
   ].filter((f): f is string => f !== null)
   const signals = vitals?.signals ?? null
 
@@ -471,6 +475,38 @@ const VitalsPage = async ({
                       </tbody>
                     </table>
                   </div>
+                </Panel>
+              ) : null}
+
+              {linking ? (
+                <Panel
+                  title="Is the memory joined up"
+                  note={`links written in the last ${window}, by where they came from; text links are rewritten with their text`}
+                >
+                  <Row
+                    label="entries joined to nothing"
+                    value={`${linking.loose} of ${linking.entries}`}
+                    hint={linking.entries > 0 ? `(${Math.round((linking.loose / linking.entries) * 100)}%)` : undefined}
+                    emphasis
+                  />
+                  <Row
+                    label="joined to no other entry"
+                    value={String(linking.noEntry)}
+                  />
+                  <Row
+                    label="references to nothing"
+                    value={String(linking.dangling)}
+                    hint={linking.guessed > 0 ? `(${linking.guessed} read as their nearest name)` : undefined}
+                  />
+                  <Row
+                    label="tasks joined to nothing"
+                    value={`${linking.tasksLoose} of ${linking.tasks}`}
+                    hint={linking.tasks > 0 ? `(${Math.round((linking.tasksLoose / linking.tasks) * 100)}%)` : undefined}
+                  />
+                  <Row label="links written" value={String(linking.written.reduce((t, w) => t + w.count, 0))} hint={`(${linking.perDay} a day)`} />
+                  {linking.written.map((w) => (
+                    <Row key={w.id} label={w.label} value={String(w.count)} />
+                  ))}
                 </Panel>
               ) : null}
 

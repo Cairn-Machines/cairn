@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { AGENT_ACCEPT_CAP, anchorKeyFor, anchorProblem, erasedMark, mayForget, mayForgetAbout, memoryWordsProblem, settleProblem, type ResolvedTarget } from './memory'
+import { AGENT_ACCEPT_CAP, AGENT_REJECT_CAP, anchorKeyFor, anchorProblem, erasedMark, mayForget, mayForgetAbout, memoryWordsProblem, settleProblem, type ResolvedTarget } from './memory'
 import { memorySourceOf, personScopeProblem, reservedSlugProblem } from './memory-access'
 import { mayRescope } from './knowledge'
 import type { Actor } from './auth'
@@ -89,6 +89,13 @@ describe('who may settle a proposal (C5, N5)', () => {
   it('lets another agent accept a merge within the cap', () => {
     expect(settleProblem(agent(), merge, 0)).toBeNull()
     expect(settleProblem(agent(), merge, AGENT_ACCEPT_CAP)).toContain('nightly cap')
+  })
+
+  it('counts rejections apart: duplicates rejected after a learn never use up the accepts', () => {
+    // The caller passes the count for the same decision: a day of rejections is not a day of accepts.
+    expect(settleProblem(agent(), { ...merge, op: 'promote' }, AGENT_ACCEPT_CAP, 'rejected')).toBeNull()
+    expect(settleProblem(agent(), merge, AGENT_ACCEPT_CAP - 1, 'accepted')).toBeNull()
+    expect(settleProblem(agent(), { ...merge, op: 'promote' }, AGENT_REJECT_CAP, 'rejected')).toContain('rejected 60')
   })
 
   it('never lets the dreamer accept its own proposals, matched by key id', () => {

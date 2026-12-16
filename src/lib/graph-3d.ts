@@ -572,3 +572,30 @@ export const groupsOf = (
       }
     })
 }
+
+
+/** Server units are tight: one node a couple of units from the next. Spread for the scene's node sizes. */
+export const SERVER_SCALE = 1.6
+
+/**
+ * The scene's layout from the one the server computed (CAIRN-463).
+ *
+ * The map used to relax every node against every other in the browser, which
+ * is quadratic: fine at four hundred entries, minutes at seven thousand nodes
+ * once tasks join them. The server lays it out once per corpus, clustered by
+ * project, and every renderer reads the same answer. The disc lies in x and
+ * z with y up, as layout3D's does; the flat map is its top view.
+ */
+export const fromServer = (graph: KnowledgeGraph): Layout3D => {
+  const s = SERVER_SCALE
+  const at = new Map<string, Point3>()
+  for (const n of graph.nodes) at.set(n.slug, { x: n.x * s, y: (n.h ?? 0) * s, z: n.y * s })
+  for (const j of graph.junctions ?? []) at.set(j.key, { x: j.x * s, y: (j.h ?? 0) * s, z: j.y * s })
+  for (const m of graph.missing) at.set(m.slug, { x: m.x * s, y: (m.h ?? 0) * s, z: m.y * s })
+  const worlds = (graph.hubs ?? []).map((h) => {
+    const spread = (6 + 2.6 * Math.cbrt(Math.max(1, h.count))) * s
+    const c = { x: h.x * s, y: (h.h ?? 0) * s, z: h.y * s }
+    return { key: h.key, ...c, spread, count: h.count, core: { ...c, reach: spread } }
+  })
+  return { at, radius: (graph.radius ?? 100) * s, shell: (graph.shell ?? 120) * s, worlds }
+}

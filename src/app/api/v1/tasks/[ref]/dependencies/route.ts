@@ -76,8 +76,8 @@ export const POST = route<{ ref: string }, z.infer<typeof body>>({
     const blocking = input.direction === 'blocked-by' ? other.id : task.id
 
     // A cycle would make "what is ready to start?" unanswerable, which is the
-    // only question dependencies exist to answer. Reject the direct case;
-    // deeper cycles are checked below.
+    // only question dependencies exist to answer. Reject the direct case
+    // here; the database refuses a longer one (task_deps_no_loop, 102).
     const { data: reverse } = await admin()
       .from('task_deps')
       .select('blocked_id')
@@ -92,7 +92,10 @@ export const POST = route<{ ref: string }, z.infer<typeof body>>({
       .from('task_deps')
       .insert({ blocked_id: blocked, blocking_id: blocking })
     if (error) {
-      return failFromDb(error, { '23505': 'That dependency already exists.' })
+      return failFromDb(error, {
+        '23505': 'That dependency already exists.',
+        '23514': 'That would create a cycle: the other task already waits on this one.',
+      })
     }
 
     // Which way round is the whole meaning here, so it is recorded, not implied.

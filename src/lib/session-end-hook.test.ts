@@ -109,6 +109,28 @@ describe('the session-end hook', () => {
     expect(argValue(args, '--tasks')?.split(',').sort()).toEqual(['ENV-4', 'MAIN-2', 'OLD-3', 'WORK-1'])
   })
 
+  it('reads the shell calls and written files of a REPL-mode script, never the JavaScript around them (CAIRN-463)', async () => {
+    const code = [
+      "const out = await $`cairn note ACME-12 'the relay retries now' ${'--kind'} progress`.text()",
+      "await $('cairn update ACME-13 --status in-review')",
+      "await tools.Bash({ command: 'cairn done ACME-14 --kind fixed' })",
+      "await edit('src/relay/retry.ts', 'a', 'b')",
+      '// ACME-99 is only quoted here, not acted on: cairn check ACME-98',
+      "const hint = 'cairn note ACME-97 is what a person would type'",
+      "const notes = await file('docs/relay/notes.md').text()",
+    ].join('\n')
+    const path = transcript('repl', [
+      user('Please make the relay retry'),
+      assistant([{ type: 'tool_use', name: 'REPL', input: { code, description: 'Note progress' } }]),
+    ])
+    await run({ transcript_path: path, session_id: 'sess-repl', cwd: '/work/demo' }, { CAIRN_STATE_DIR: join(dir, 'empty') })
+    const [args] = lines('cli.jsonl')
+    expect(argValue(args, '--tasks')?.split(',').sort()).toEqual(['ACME-12', 'ACME-13', 'ACME-14'])
+    const files = argValue(args, '--files')?.split(',') ?? []
+    expect(files).toContain('src/relay/retry.ts')
+    expect(files).not.toContain('docs/relay/notes.md')
+  })
+
   it('never records a summariser run', async () => {
     const path = transcript('child', [
       user(`${SUMMARISER_PROMPT}\n\nReturn ONLY a JSON object…\n\n---\n\n# What was asked\nwork on CAIRN-12`),

@@ -6,7 +6,10 @@ import { Button } from '@/components/ui/control'
 import { projectColor } from '@/components/icons'
 import { inSpotlight, type Spotlight } from '@/lib/graph-spotlight'
 import { mapNow, nodeColour, type ColourBy } from '@/lib/graph-colour'
-import type { GraphNode, KnowledgeGraph } from '@/lib/api/knowledge-graph'
+import type { GraphHub, GraphNode, KnowledgeGraph } from '@/lib/api/knowledge-graph'
+import type { LinkKind } from '@/lib/link-sources'
+import { junctionHref, junctionNodes } from '@/lib/knowledge-map'
+import { labelBox, labelCeiling, labelPx, placeLabels } from '@/lib/graph-labels'
 
 /**
  * The map, drawn as inline SVG.
@@ -121,41 +124,83 @@ const isLit = (
  * Split out, a zoom re-renders one attribute.
  */
 const EdgeLayer = memo(function EdgeLayer({ graph, at, neighbours, focused, spotlight }: LayerProps) {
+  /**
+   * One path per kind and state, not one per link (CAIRN-463).
+   *
+   * With every link drawn the map has ten thousand of them, and an element
+   * each is ten thousand nodes to diff on every hover. Links that look the
+   * same are drawn as one path; only the hovered entry's own links, a handful,
+   * are drawn singly so light can travel them.
+   */
+  const buckets = new Map<string, { kind: LinkKind; on: boolean; d: string[] }>()
+  const riding: { key: string; path: string; colour: string }[] = []
+  for (const { source, target, kind = 'reference' } of graph.edges) {
+    const a = at.get(source)
+    const b = at.get(target)
+    if (!a || !b) continue
+    const on =
+      isLit(focused, neighbours, source, spotlight, at) && isLit(focused, neighbours, target, spotlight, at)
+    const path = curve(a.x, a.y, b.x, b.y)
+    const id = `${on ? 1 : 0}|${kind}`
+    const bucket = buckets.get(id) ?? { kind, on, d: [] }
+    bucket.d.push(path)
+    buckets.set(id, bucket)
+    if (focused && on) {
+      riding.push({ key: `${source}-${target}`, path, colour: a.project ? projectColor(a.project) : 'var(--accent)' })
+    }
+  }
   return (
     <g stroke="var(--fg-subtle)" strokeLinecap="round" fill="none">
-      {graph.edges.map(({ source, target }) => {
-        const a = at.get(source)
-        const b = at.get(target)
-        if (!a || !b) return null
-        const on =
-          isLit(focused, neighbours, source, spotlight, at) &&
-          isLit(focused, neighbours, target, spotlight, at)
-        const path = curve(a.x, a.y, b.x, b.y)
-        return (
-          <g key={`${source}-${target}`}>
-            <path
-              d={path}
-              strokeWidth={on && focused ? 1.5 : 1}
-              opacity={on ? (focused ? 0.9 : 0.34) : 0.09}
-            />
-            {/* Light travelling the links of whatever is being looked at.
-                Only those links: a pulse on all 450 is a repaint every frame,
-                and a map that shimmers everywhere says nothing about
-                anywhere. */}
-            {focused && on && (
-              <path
-                className="graph-beam"
-                d={path}
-                stroke={a.project ? projectColor(a.project) : 'var(--accent)'}
-                strokeWidth={1.8}
-              />
-            )}
-          </g>
-        )
-      })}
+      {[...buckets.entries()].map(([id, { kind, on, d }]) => (
+        <path
+          key={id}
+          d={d.join(' ')}
+          stroke={FLAT_TINT[kind] ?? 'var(--fg-subtle)'}
+          strokeWidth={on && focused ? 1.5 : 1}
+          opacity={(on ? (focused ? 0.9 : 0.34) : 0.09) * (on && focused ? 1 : FLAT_WEIGHT[kind])}
+        />
+      ))}
+      {/* Light travelling the links of whatever is being looked at. Only
+          those links: a pulse on all of them is a repaint every frame, and a
+          map that shimmers everywhere says nothing about anywhere. */}
+      {riding.map(({ key, path, colour }) => (
+        <path key={key} className="graph-beam" d={path} stroke={colour} strokeWidth={1.8} />
+      ))}
     </g>
   )
 })
+
+/** How present each kind of link is at rest, as in the scene: entries' own links first, the work graph faintest. */
+const FLAT_WEIGHT: Record<LinkKind, number> = {
+  link: 1,
+  reference: 1,
+  dream: 1,
+  anchor: 1,
+  guess: 0.7,
+  mention: 0.55,
+  learned: 0.5,
+  work: 0.3,
+}
+const FLAT_TINT: Partial<Record<LinkKind, string>> = { dream: '#a78bfa', anchor: '#f5b14a' }
+
+/** Server units are tight; the flat map's node sizes were drawn for a wider page. */
+const FLAT_SCALE = 5
+
+/**
+ * The server's layout as the flat map draws it: the top view, spread to the
+ * flat map's scale, with the junctions drawn among the entries. A graph laid
+ * out the old way passes through untouched.
+ */
+const flatten = (graph: KnowledgeGraph): KnowledgeGraph => {
+  if (!graph.hubs) return graph
+  const s = FLAT_SCALE
+  return {
+    ...graph,
+    nodes: [...graph.nodes, ...junctionNodes(graph)].map((n) => ({ ...n, x: n.x * s, y: n.y * s })),
+    missing: graph.missing.map((m) => ({ ...m, x: m.x * s, y: m.y * s })),
+    hubs: graph.hubs.map((h) => ({ ...h, x: h.x * s, y: h.y * s })),
+  }
+}
 
 /**
  * A reference to something nobody wrote, drawn where it was made.
@@ -231,10 +276,37 @@ const NodeLayer = memo(function NodeLayer({
   colourBy = 'project',
 }: LayerProps & { onOpen: (slug: string, event: React.MouseEvent) => void; colourBy?: ColourBy }) {
   const now = mapNow()
+  const joints = new Map((graph.junctions ?? []).map((j) => [j.key, j]))
   return (
     <>
       {graph.nodes.map((n) => {
         const on = isLit(focused, neighbours, n.slug, spotlight, at)
+        if (n.junction) {
+          // A task or subject joining entries: small, quiet, and it opens
+          // what it is (CAIRN-463). No halo and no drift: it is not the subject.
+          const joint = joints.get(n.slug)
+          const href = joint ? junctionHref(joint) : null
+          const dot = (
+            <circle
+              cx={n.x}
+              cy={n.y}
+              r={1.4 + Math.min(3, Math.sqrt(n.degree) * 0.6)}
+              fill={n.project ? `color-mix(in oklab, ${projectColor(n.project)} 55%, var(--fg-subtle))` : 'var(--fg-subtle)'}
+              opacity={on ? 0.8 : 0.12}
+              onPointerEnter={() => onFocus(n.slug)}
+              onPointerLeave={() => onFocus(null)}
+              onClick={href ? (event) => onOpen(n.slug, event) : undefined}
+              className={href ? 'cursor-pointer' : 'cursor-help'}
+            />
+          )
+          return href ? (
+            <Link key={n.slug} href={href} prefetch={false} tabIndex={-1}>
+              {dot}
+            </Link>
+          ) : (
+            <g key={n.slug}>{dot}</g>
+          )
+        }
         const r = radiusOf(n.degree)
         const colour = nodeColour(n, colourBy, now) ?? 'var(--fg-muted)'
         const seed = hash(n.slug)
@@ -292,7 +364,8 @@ const NodeLayer = memo(function NodeLayer({
   )
 })
 
-export const GraphFlat = ({ graph, focused, setFocused, spotlight, colourBy }: Props) => {
+export const GraphFlat = ({ graph: incoming, focused, setFocused, spotlight, colourBy }: Props) => {
+  const graph = useMemo(() => flatten(incoming), [incoming])
   // Read by the click handler, which must stay referentially stable or the
   // memoised node layer re-renders on every hover — the thing this avoids.
   const focusedRef = useRef<string | null>(null)
@@ -434,7 +507,10 @@ export const GraphFlat = ({ graph, focused, setFocused, spotlight, colourBy }: P
       ? graph.nodes
           .filter((n) => n.slug === focused || (near?.has(n.slug) ?? false))
           .sort((a, b) => (a.slug === focused ? -1 : b.slug === focused ? 1 : b.degree - a.degree))
-      : graph.nodes.filter((n) => n.degree >= LABEL_AT).sort((a, b) => b.degree - a.degree)
+      : // With project names on the map (CAIRN-463), titles wait to be hovered, as in the scene.
+        graph.hubs
+        ? []
+        : graph.nodes.filter((n) => !n.junction && n.degree >= LABEL_AT).sort((a, b) => b.degree - a.degree)
 
     const placed: { x: number; y: number; w: number; h: number }[] = []
     const out: { node: GraphNode; text: string; size: number }[] = []
@@ -453,11 +529,34 @@ export const GraphFlat = ({ graph, focused, setFocused, spotlight, colourBy }: P
       if (clash) continue
 
       placed.push({ x, y, w, h })
+      // The hover card names the hovered entry; a title over it as well said
+      // it twice (CAIRN-463). Its room is kept so neighbours stay clear of it.
+      if (n.slug === focused) continue
       out.push({ node: n, text, size })
       if (out.length >= 60) break
     }
     return out
-  }, [graph.nodes, focused, labelZoom, labelFit, neighbours])
+  }, [graph.nodes, graph.hubs, focused, labelZoom, labelFit, neighbours])
+
+  /**
+   * Each project's name over its cluster, never on another (CAIRN-463):
+   * placed in screen pixels at the current zoom, then written in viewBox
+   * units, the way the titles are.
+   */
+  const hubLabels = useMemo(() => {
+    if (!graph.hubs) return []
+    const k = 1 / (labelFit * labelZoom)
+    const items = graph.hubs.map((h) => {
+      const b = labelBox(h.label, h.count)
+      return { key: h.key, x: h.x - box.x, y: h.y - box.y, w: b.w * k, h: b.h * k, priority: h.count }
+    })
+    const byKey = new Map(graph.hubs.map((h) => [h.key, h]))
+    const top = labelCeiling(box.w / k) * k
+    return placeLabels(items, { width: box.w, height: box.h, margin: 6 * k, top }).placed.map((p) => {
+      const hub = byKey.get(p.key) as GraphHub
+      return { hub, x: p.left + p.w / 2 + box.x, y: p.top + p.h * 0.72 + box.y, size: labelPx(hub.count) * k }
+    })
+  }, [graph.hubs, box, labelFit, labelZoom])
 
   const reset = useCallback(() => {
     setZoom(1)
@@ -729,12 +828,35 @@ export const GraphFlat = ({ graph, focused, setFocused, spotlight, colourBy }: P
             ))}
           </g>
 
-          {/* The map says what its own regions are. The band along the foot is
-              the finding, and a reader should not have to infer it. */}
+          <g className="pointer-events-none">
+            {hubLabels.map(({ hub, x, y, size }) => (
+              <text
+                key={hub.key}
+                x={x}
+                y={y}
+                textAnchor="middle"
+                fill={hub.label === 'Global' ? 'var(--fg-muted)' : projectColor(hub.key)}
+                fontSize={size}
+                fontWeight={600}
+                letterSpacing={size * 0.08}
+                stroke="var(--bg)"
+                strokeWidth={size * 0.3}
+                paintOrder="stroke"
+                opacity={focused ? 0.3 : 0.9}
+              >
+                {hub.label.toUpperCase()}
+                <tspan fontWeight={500} opacity={0.6} letterSpacing={0}>{` ${hub.count}`}</tspan>
+              </text>
+            ))}
+          </g>
+
+          {/* The map says what its own regions are. The ring around it (the
+              band at the foot, on a graph laid out the old way) is the
+              finding, and a reader should not have to infer it. */}
           {graph.stats.isolated > 0 && graph.nodes.length > graph.isolatedFrom && (
             <text
               x={box.x + box.w * 0.012}
-              y={(graph.nodes[graph.isolatedFrom]?.y ?? 0) - 22}
+              y={graph.hubs ? box.y + box.h * 0.04 : (graph.nodes[graph.isolatedFrom]?.y ?? 0) - 22}
               fill="var(--fg-subtle)"
               fontSize={9}
               stroke="var(--bg)"
