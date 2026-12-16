@@ -1,7 +1,8 @@
-import { unstable_cache } from 'next/cache'
-import { admin } from '@/lib/db/client'
+import { admin, pool } from '@/lib/db/client'
 import { normalizeSlugRef } from '@/schemas/knowledge'
-import { components, layoutGraph, type Edge } from '@/lib/graph-layout'
+import { components, type Edge } from '@/lib/graph-layout'
+import { assembleMap, type MapEntry } from '@/lib/knowledge-map'
+import { islandsOver, unionGraph, type Junction, type JunctionType, type LinkKind, type UnionLink } from '@/lib/knowledge-union'
 import { stalenessFor, type AgeableEntry } from '@/lib/api/staleness'
 import { recallCounts } from '@/lib/api/knowledge-use'
 
@@ -553,9 +554,37 @@ export type GraphNode = {
   excerpt?: string
   /** Index into `islands`; -1 for an entry joined to nothing. */
   island: number
+  /** Every project it is scoped to, when there is more than one; `project` is the first. */
+  projects?: string[]
+  /** Set when this is not an entry but a junction the scene draws among them (a task, a subject…). */
+  junction?: JunctionType
   x: number
   y: number
+  /** Height above the disc the 3D map lies on; the flat map is its top view (CAIRN-463). */
+  h?: number
 }
+
+/**
+ * A task, subject, anchor, session or URI that joins entries (CAIRN-463).
+ * Drawn smaller than an entry: it is how two entries meet, not what the map is of.
+ */
+export type GraphJunction = {
+  key: string
+  type: JunctionType
+  /** A task's or subject's title (its ref is in the key), or an anchor's, session's or URI's name. */
+  label: string
+  /** Absent for a task, whose project is in its key. */
+  project?: string | null
+  /** What Around centres on, for an anchor or a URI. */
+  around?: string
+  degree: number
+  x: number
+  y: number
+  h?: number
+}
+
+/** A project's cluster: where its name goes and how much it holds. */
+export type GraphHub = { key: string; label: string; count: number; x: number; y: number; h?: number }
 
 /** A reference to an entry nobody ever wrote. Drawn, not dropped. */
 export type MissingNode = {
@@ -564,10 +593,20 @@ export type MissingNode = {
   from: string[]
   x: number
   y: number
+  h?: number
 }
 
 export type KnowledgeGraph = {
+  /** Which state of the corpus this is: the map refetches only when it moves. */
+  version?: string
   nodes: GraphNode[]
+  /** What joins entries without being one; absent on a graph drawn from references only. */
+  junctions?: GraphJunction[]
+  /** One per project with entries, plus the global region. */
+  hubs?: GraphHub[]
+  /** Where the bulk of the map is, and the shell the loose entries sit on. */
+  radius?: number
+  shell?: number
   /**
    * The worlds, named as the rest of the app names them.
    *
@@ -577,7 +616,7 @@ export type KnowledgeGraph = {
    * every other surface about that.
    */
   entities: { key: string; title: string }[]
-  edges: { source: string; target: string }[]
+  edges: { source: string; target: string; kind?: LinkKind }[]
   missing: MissingNode[]
   islands: number[]
   width: number
@@ -591,6 +630,11 @@ export type KnowledgeGraph = {
     dangling: number
     isolated: number
     islands: number
+    /** Entries drawn, when the map is capped below `entries`. */
+    shown?: number
+    truncated?: boolean
+    /** Links drawn, by kind. */
+    kinds?: Partial<Record<LinkKind, number>>
   }
 }
 
@@ -606,6 +650,7 @@ type Row = {
   title: string
   body: string
   superseded_by?: string | null
+  state?: string | null
   knowledge_projects?: { project?: { key?: string } | null }[]
   knowledge_entities?: { entity?: { key?: string } | null }[]
 }
@@ -705,7 +750,7 @@ const analyse = async (): Promise<Analysed> => {
   const { data, error } = await admin()
     .from('knowledge')
     .select(
-      'id, slug, title, body, superseded_by, created_at, updated_at, verified_at, source_task_id, source_session_id, source_session_ref, knowledge_projects(project:projects(key)), knowledge_entities(entity:entities(key))',
+      'id, slug, title, body, superseded_by, state, created_at, updated_at, verified_at, source_task_id, source_session_id, source_session_ref, knowledge_projects(project:projects(key)), knowledge_entities(entity:entities(key))',
     )
   if (error) throw new Error(error.message)
 
@@ -720,7 +765,8 @@ const analyse = async (): Promise<Analysed> => {
    * entry count as "referenced, but never written" — the map contradicting the
    * page it is a map of, and inflating the one headline the page exists for.
    */
-  const rows = all.filter((row) => !row.superseded_by)
+  // Only what everyone reads: a proposed or archived entry is not on the map (CAIRN-463).
+  const rows = all.filter((row) => !row.superseded_by && (row.state ?? 'active') === 'active')
   const exists = new Set(all.map((row) => normalizeSlugRef(row.slug)))
   const bySlug = new Map(rows.map((row) => [normalizeSlugRef(row.slug), row]))
 
@@ -850,19 +896,172 @@ const islandsOf = (ids: string[], edges: Edge[]): { sizes: number[]; of: Map<str
 }
 
 /**
+ * Everything the store says joins entries, by database id (CAIRN-463): the
+ * links table, the tasks and other things those links reach, and the work
+ * graph between those tasks. Ids only, and one row per thing: the map's cost
+ * grows with the number of links, never with the length of anything written.
+ */
+type Joins = {
+  links: UnionLink[]
+  junctions: Map<string, Junction>
+  taskEdges: { a: string; b: string }[]
+}
+
+const DRAWN_TASKS = `
+  select target_task_id as id from knowledge_links where target_task_id is not null
+  union
+  select source_task_id from knowledge
+   where source_task_id is not null and superseded_by is null and state = 'active'`
+
+const readJoins = async (): Promise<Joins> => {
+  const [links, tasks, edges, sessions, subjects, anchors] = await Promise.all([
+    pool().query<{
+      knowledge_id: string
+      origin: string
+      rule: string | null
+      target_knowledge_id: string | null
+      target_task_id: string | null
+      target_session_id: string | null
+      target_subject_id: string | null
+      target_entity_id: string | null
+      target_uri: string | null
+    }>(
+      `select knowledge_id, origin, rule, target_knowledge_id, target_task_id, target_session_id,
+              target_subject_id, target_entity_id, target_uri
+         from knowledge_links`,
+    ),
+    pool().query<{ id: string; key: string; number: number; title: string }>(
+      `with d as (${DRAWN_TASKS})
+       select t.id, p.key, t.number, t.title from tasks t join projects p on p.id = t.project_id
+        where t.id in (select id from d)`,
+    ),
+    pool().query<{ a: string; b: string }>(
+      `with d as materialized (${DRAWN_TASKS})
+       select m.source_task_id as a, m.target_task_id as b from task_mentions m
+         join d x on x.id = m.source_task_id join d y on y.id = m.target_task_id
+       union
+       select dp.blocking_id, dp.blocked_id from task_deps dp
+         join d x on x.id = dp.blocking_id join d y on y.id = dp.blocked_id
+       union
+       select t.id, t.parent_id from tasks t
+         join d x on x.id = t.id join d y on y.id = t.parent_id`,
+    ),
+    pool().query<{ id: string; external_id: string | null; started_at: string | null }>(
+      `select s.id, s.external_id, s.started_at from sessions s
+        where s.id in (
+          select target_session_id from knowledge_links where target_session_id is not null
+          union
+          select source_session_id from knowledge
+           where source_session_id is not null and superseded_by is null and state = 'active')`,
+    ),
+    pool().query<{ id: string; number: number; title: string }>(
+      `select s.id, s.number, s.title from subjects s
+        where s.id in (select target_subject_id from knowledge_links where target_subject_id is not null)`,
+    ),
+    pool().query<{ id: string; key: string; title: string; ref: string | null }>(
+      `select e.id, e.key, e.title, e.ref from entities e
+        where e.id in (select target_entity_id from knowledge_links where target_entity_id is not null)`,
+    ),
+  ])
+
+  const junctions = new Map<string, Junction>()
+  const put = (type: JunctionType, id: string, j: Omit<Junction, 'type'>) => junctions.set(`${type}:${id}`, { ...j, type })
+  for (const t of tasks.rows) {
+    const ref = `${t.key}-${t.number}`
+    put('task', t.id, { key: `t:${ref}`, label: `${ref} · ${t.title}`, project: t.key, around: ref })
+  }
+  for (const s of sessions.rows) {
+    const day = s.started_at ? String(s.started_at).slice(0, 10) : null
+    const name = s.external_id ?? s.id
+    put('session', s.id, { key: `se:${name}`, label: day ? `Session of ${day}` : 'A session', project: null })
+  }
+  for (const s of subjects.rows) {
+    put('subject', s.id, { key: `s:LAB-${s.number}`, label: `LAB-${s.number} · ${s.title}`, project: null, around: `LAB-${s.number}` })
+  }
+  for (const e of anchors.rows) {
+    put('anchor', e.id, { key: `a:${e.key}`, label: e.title || e.key, project: null, ...(e.ref ? { around: e.ref } : {}) })
+  }
+
+  const out: UnionLink[] = []
+  for (const l of links.rows) {
+    const to: UnionLink['to'] | null = l.target_knowledge_id
+      ? { type: 'entry', id: l.target_knowledge_id }
+      : l.target_task_id
+        ? { type: 'task', id: l.target_task_id }
+        : l.target_session_id
+          ? { type: 'session', id: l.target_session_id }
+          : l.target_subject_id
+            ? { type: 'subject', id: l.target_subject_id }
+            : l.target_entity_id
+              ? { type: 'anchor', id: l.target_entity_id }
+              : l.target_uri
+                ? { type: 'uri', id: l.target_uri }
+                : null
+    if (!to) continue
+    if (to.type === 'uri' && !junctions.has(`uri:${to.id}`)) {
+      put('uri', to.id, { key: `u:${to.id}`, label: to.id, project: null, around: to.id })
+    }
+    out.push({ from: l.knowledge_id, to, origin: l.origin, rule: l.rule })
+  }
+  return { links: out, junctions, taskEdges: edges.rows }
+}
+
+const mapEntryOf = (
+  row: Row,
+  worldOf: Map<string, string>,
+  aged: Map<string, { stale: boolean; unverifiedDays: number | null }>,
+  recalled: Map<string, { returned?: number; read?: number }>,
+): MapEntry => {
+  const projects = [
+    ...new Set(
+      (row.knowledge_projects ?? []).map((link) => link.project?.key).filter((key): key is string => Boolean(key)),
+    ),
+  ].sort()
+  const key = projects[0] ?? null
+  const id = row.id as string
+  return {
+    id,
+    slug: normalizeSlugRef(row.slug),
+    title: row.title,
+    projects,
+    // Its own scope first, then whatever world its project lives in.
+    entity: entityKeyOf(row) ?? (key ? (worldOf.get(key) ?? null) : null),
+    updatedAt: Date.parse(row.updated_at ?? row.created_at ?? '') || 0,
+    recalls: (recalled.get(id)?.returned ?? 0) + (recalled.get(id)?.read ?? 0),
+    health: healthOf(aged.get(id)),
+    excerpt: excerptOf(row.body ?? '', row.title) || undefined,
+    sourceTaskId: row.source_task_id ?? null,
+    sourceSessionId: row.source_session_id ?? null,
+  }
+}
+
+/**
  * What the map shows, for a reader who has no screen.
  *
  * Cairn is agent-facing and these findings were visible only in a browser:
- * the entries that wrote themselves into a corner, and the references pointing
- * at things nobody ever wrote. An agent that cannot see them cannot fix them.
+ * the entries joined to nothing at all, and the references pointing at things
+ * nobody ever wrote. An agent that cannot see them cannot fix them. "Joined"
+ * means what the map draws (CAIRN-463): every link the store holds, not only
+ * `[[slug]]`, so the orphans here are the loose dots there.
  */
 export const knowledgeGaps = async (): Promise<KnowledgeGaps> => {
-  const a = await analyse()
-  const ids = [...a.bySlug.keys()].sort()
-  const { sizes, of } = islandsOf(ids, a.edges)
+  const [a, joins] = await Promise.all([analyse(), readJoins()])
+  const entries = a.rows
+    .filter((row) => row.id)
+    .map((row) => ({
+      id: row.id as string,
+      slug: normalizeSlugRef(row.slug),
+      projects: [],
+      sourceTaskId: row.source_task_id ?? null,
+      sourceSessionId: row.source_session_id ?? null,
+    }))
+  const union = unionGraph({ entries, ...joins })
+  const ids = entries.map((e) => e.slug).sort()
+  const { sizes } = islandsOver(ids, union.edges, (id) => !id.includes(':'))
+  const loose = new Set(union.loose)
 
   const orphans = ids
-    .filter((id) => !of.has(id))
+    .filter((id) => loose.has(id))
     .map((id) => {
       const row = a.bySlug.get(id) as Row
       return { slug: id, title: row.title, project: projectKeyOf(row) }
@@ -879,112 +1078,67 @@ export const knowledgeGaps = async (): Promise<KnowledgeGaps> => {
 }
 
 /**
- * Whether the corpus has changed at all, in one cheap query.
+ * Whether anything the map draws has changed, in one cheap query.
  *
  * The map is `force-dynamic`, and every open tab re-renders it through
  * `router.refresh()` each time the live stream reports a change — which while
- * agents are working is every four seconds. Without this each of those tabs
- * paid a full fetch of every body plus a force simulation for a picture that
- * had not moved. This is the one query worth running every time; everything
- * behind it is keyed on the answer.
+ * agents are working is every four seconds. Everything behind this is keyed on
+ * the answer. Since the map draws links and the work graph too (CAIRN-463),
+ * those are counted as well: a note naming a task moves the map without
+ * touching an entry.
  */
 const corpusVersion = async (): Promise<string> => {
-  const { data, error } = await admin().from('knowledge').select('updated_at')
-  if (error) throw new Error(error.message)
-  const rows = (data ?? []) as { updated_at: string }[]
-  const latest = rows.reduce((newest, row) => (row.updated_at > newest ? row.updated_at : newest), '')
-  return `${rows.length}:${latest}`
+  const { rows } = await pool().query<{ v: string }>(
+    `select concat_ws('|',
+       (select count(*) || ':' || coalesce(max(updated_at)::text, '') from knowledge),
+       (select count(*) || ':' || coalesce(max(created_at)::text, '') from knowledge_links),
+       (select count(*) || ':' || coalesce(max(created_at)::text, '') from task_mentions),
+       (select count(*)::text from task_deps)) as v`,
+  )
+  return rows[0]?.v ?? ''
 }
 
-const graphFor = unstable_cache(
-  async (_version: string): Promise<KnowledgeGraph> => buildGraph(),
-  // Versioned with the node's shape: the cache outlives a deploy, and the
-  // version argument tracks the corpus, not the code, so a graph cached before
-  // nodes carried an excerpt would be served without one until the next write
-  // (CAIRN-349).
-  ['cairn-knowledge-graph-v3'],
-  { revalidate: 3600 },
-)
+/**
+ * The last graph built, kept in this process by the version it was built for.
+ *
+ * It used to sit in Next's data cache, which refuses an item over 2 MB, and
+ * the map with its junctions is past that at today's corpus: every request
+ * would have rebuilt it. One graph, in memory, shared by every request that
+ * asks for the same version while it is being built, and replaced the moment
+ * the corpus moves. A new deploy starts without it, which is what a change to
+ * the graph's shape needs anyway.
+ */
+let kept: { version: string; graph: Promise<KnowledgeGraph> } | null = null
 
-export const knowledgeGraph = async (): Promise<KnowledgeGraph> => graphFor(await corpusVersion())
+export const knowledgeGraph = async (): Promise<KnowledgeGraph> => {
+  const version = await corpusVersion()
+  if (kept?.version !== version) {
+    const graph = buildGraph().then((g) => ({ ...g, version }))
+    kept = { version, graph }
+    // A failed build is not kept: the next request tries again.
+    graph.catch(() => {
+      if (kept?.graph === graph) kept = null
+    })
+  }
+  return kept.graph
+}
 
 const healthOf = (
   s: { stale: boolean; unverifiedDays: number | null } | undefined,
 ): GraphNode['health'] => (s?.stale ? 'stale' : s?.unverifiedDays != null ? 'unverified' : undefined)
 
 const buildGraph = async (): Promise<KnowledgeGraph> => {
-  const [a, worldOf, entities] = await Promise.all([
-    analyse(),
-    entityByProject(),
-    entityTitles(),
-  ])
-  const { rows, bySlug, edges, degree, inbound, missing } = a
-
-  const live = rows.filter((row) => row.id)
+  const [a, worldOf, entities, joins] = await Promise.all([analyse(), entityByProject(), entityTitles(), readJoins()])
+  const live = a.rows.filter((row) => row.id)
   const [aged, recalled] = await Promise.all([
     stalenessFor('', live as unknown as AgeableEntry[]).catch(() => new Map()),
     recallCounts(live.map((row) => row.id as string)).catch(() => new Map()),
   ])
-
-  const ids = [...bySlug.keys()].sort()
-  const { placed, width, height, isolatedFrom } = layoutGraph(ids, edges)
-
-  const { sizes: islands, of: islandOf } = islandsOf(ids, edges)
-
-  const nodes: GraphNode[] = placed.map((p) => {
-    const row = bySlug.get(p.id) as Row
-    // Sorted, because the embedded aggregate has no ORDER BY: taking [0] of a
-    // scan order that is not stable would change a dot's colour between two
-    // renders of the same corpus, which is the one thing this must not do.
-    const key = projectKeyOf(row)
-    return {
-      slug: p.id,
-      title: row.title,
-      project: key,
-      // Its own scope first, then whatever world its project lives in.
-      entity: entityKeyOf(row) ?? (key ? (worldOf.get(key) ?? null) : null),
-      degree: degree.get(p.id) ?? 0,
-      inbound: inbound.get(p.id) ?? 0,
-      updatedAt: Date.parse(row.updated_at ?? row.created_at ?? '') || 0,
-      recalls: row.id ? (recalled.get(row.id)?.returned ?? 0) + (recalled.get(row.id)?.read ?? 0) : 0,
-      health: healthOf(row.id ? aged.get(row.id) : undefined),
-      excerpt: excerptOf(row.body ?? '', row.title) || undefined,
-      island: islandOf.get(p.id) ?? -1,
-      // One decimal. Nothing is drawn to a tenth of a unit, and full float
-      // precision was shipping `87.6812408671319` per node twice over.
-      x: Math.round(p.x * 10) / 10,
-      y: Math.round(p.y * 10) / 10,
-    }
-  })
-
-  /**
-   * A missing target is drawn beside whichever entry points at it, so the gap
-   * appears where the reader already is rather than in a list somewhere else.
-   * It has no position of its own — it does not exist — so it borrows one.
-   */
-  const at = new Map(nodes.map((node) => [node.slug, node]))
-  const missingNodes: MissingNode[] = [...missing.entries()]
-    .sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))
-    .map(([slug, from], i) => {
-      const anchor = at.get(from[0] as string)
-      const angle = (i / Math.max(1, missing.size)) * Math.PI * 2
-      return {
-        slug,
-        from,
-        x: Math.round(((anchor?.x ?? 0) + Math.cos(angle) * 46) * 10) / 10,
-        y: Math.round(((anchor?.y ?? 0) + Math.sin(angle) * 46) * 10) / 10,
-      }
-    })
-
-  return {
-    nodes,
+  return assembleMap({
+    entries: live.map((row) => mapEntryOf(row, worldOf, aged, recalled)),
+    ...joins,
+    missing: a.missing,
     entities,
-    edges,
-    missing: missingNodes,
-    islands,
-    width,
-    height,
-    isolatedFrom,
-    stats: summarise(a, nodes.length - isolatedFrom, islands),
-  }
+    refs: { references: a.references, resolved: a.resolved, withReferences: a.withReferences },
+  })
 }

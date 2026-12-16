@@ -1219,12 +1219,25 @@ export const openapiSpec = () => ({
       get: {
         summary: 'Where the memory has holes',
         description:
-          'Entries joined to nothing, references pointing at entries nobody ever wrote, ' +
-          'and the sizes of the separate islands the corpus has fallen into. None of it ' +
+          'Entries joined to nothing (no reference, no link, no task or session they were ' +
+          'learned on), references pointing at entries nobody ever wrote, and the sizes of ' +
+          'the separate islands the corpus has fallen into, counted in entries. None of it ' +
           'appears in a list of knowledge, because a list shows what is there. Returns no ' +
           'coordinates: a reader with a screen needs somewhere to draw each node, a reader ' +
           'without one needs the facts.',
         responses: { '200': okResponse('Orphans, dangling references and island sizes.') },
+      },
+    },
+    '/knowledge/map': {
+      get: {
+        summary: 'The knowledge map, for drawing',
+        description:
+          'Every current entry, the tasks, subjects, anchors and sessions that join them, and ' +
+          'every link between them with its kind, laid out by project. Edges are index triples ' +
+          '(a, b, kind) into nodes then junctions. Pass v (the version the map page names) and ' +
+          'the answer may be kept for good.',
+        parameters: [{ name: 'v', in: 'query', required: false, schema: { type: 'string' } }],
+        responses: { '200': okResponse('Nodes, junctions, hubs, packed links and stats.') },
       },
     },
     '/knowledge/{slug}': {
