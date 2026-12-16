@@ -2544,7 +2544,8 @@ which it became something somebody else could reasonably run.
   vitals, sweep transcripts from runtimes that have no session-end event.
 - Backup and restore-drill scripts, because an untested backup is not a backup.
 
-[Unreleased]: https://github.com/montytorr/cairn/compare/v0.26.3...HEAD
+[Unreleased]: https://github.com/montytorr/cairn/compare/v0.27.0...HEAD
+[0.27.0]: https://github.com/montytorr/cairn/compare/v0.26.3...v0.27.0
 [0.26.3]: https://github.com/montytorr/cairn/compare/v0.26.2...v0.26.3
 [0.26.2]: https://github.com/montytorr/cairn/compare/v0.26.1...v0.26.2
 [0.26.1]: https://github.com/montytorr/cairn/compare/v0.26.0...v0.26.1
