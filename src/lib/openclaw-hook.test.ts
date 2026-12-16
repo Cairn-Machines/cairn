@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { spawn } from 'node:child_process'
-import handler, { FILE_NAME, RULE } from '../../hooks/openclaw/cairn-briefing/handler'
+import handler, { FILE_NAME, MEMORY_LINE, RULE } from '../../hooks/openclaw/cairn-briefing/handler'
 
 /**
  * CAIRN-292: OpenClaw's briefing hook reached 0 of 406 sessions because it
@@ -348,8 +348,20 @@ describe('the OpenClaw briefing hook', () => {
     }
   })
 
+  it('says where a memory goes once, though the live briefing says it too', async () => {
+    const workspace = await temp('cairn-openclaw-ws-')
+    await fakeCairn(`process.stdout.write('## Cairn [ACME]\\n\\n' + ${JSON.stringify(MEMORY_LINE)} + '\\nStart with: cairn check')`)
+    const event = bootstrap(workspace)
+    await handler(event)
+    const content = (event.context.bootstrapFiles as { content: string }[])[0]?.content ?? ''
+    expect(content.split('say what it is about; the address picks the store.')).toHaveLength(2)
+    expect(content).toContain('cairn-os learn "<claim>" --about cos://…')
+    expect(content).toContain('Start with: cairn check')
+  })
+
   it('keeps the rule short, and in step with the lifecycle the skill teaches', async () => {
-    expect(Buffer.byteLength(RULE)).toBeLessThan(1200)
+    // 1200 until the memory line joined it (COS-2417): the one line on where a memory goes.
+    expect(Buffer.byteLength(RULE)).toBeLessThan(1300)
     for (const needle of ['cairn check', 'claim', '--kind attempt', 'checkpoint', 'in-review', 'verified', '--global']) {
       expect(RULE).toContain(needle)
     }

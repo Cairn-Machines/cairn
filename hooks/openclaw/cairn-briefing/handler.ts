@@ -33,15 +33,25 @@ type HookEvent = {
 
 export const FILE_NAME = 'CAIRN.md'
 
+/** The line `cairn context` also prints (cli/cairn.mjs MEMORY_RULE): said once per briefing, here. */
+export const MEMORY_LINE =
+  'Memory: say what it is about; the address picks the store. Company (client, lead, chantier, subject, member, the organisation): ' +
+  'cairn-os learn "<claim>" --about cos://… · code or systems: cairn learn "<title>" --project <KEY>.'
+
+/** The live briefing without its own copy of that line, which the rule above already carries. */
+export const withoutMemoryLine = (live: string): string =>
+  live.split('\n').filter((line) => !line.startsWith('Memory: say what it is about;')).join('\n')
+
 export const RULE = `## Cairn — live briefing
-Durable work (a fix, config change, deploy, migration, investigation, delegation): \`cairn check "<subject>"\` first, and \`show\` the hits that matter.
+Durable work (a fix, config, deploy, migration, investigation, delegation): \`cairn check "<subject>"\` first, and \`show\` the hits that matter.
 - Own it: \`cairn add "<title>" --project <KEY> --type <type> --body -\` (claims by default for agents; assigned to your human unless \`--assignee <who>\`) or \`cairn claim <ref>\`. Exit 9 = another agent holds it: pick other work.
-- Bodies are markdown: \`##\` headings, lists, paths and calls in backticks; a wall of text is refused.
+- Bodies are markdown (\`##\` headings, lists, backticks); a wall of text is refused.
 - Record: \`cairn note <ref> "…" --kind attempt|finding|decision|handoff\`. Dead ends are \`attempt\`.
 - \`cairn checkpoint <ref> --summary "state + next step"\` before yielding. Written but not landed: \`cairn update <ref> --status in-review\`.
 - Close: \`cairn done <ref> --resolution "…" --kind fixed|verified|answered|wont-fix|duplicate|superseded\` (\`verified\` when the fix was already there).
-- Sweeping a backlog: claim one task for the sweep, note on the rest. Not for trivia, or work another agent holds.
-- \`cairn learn\` needs \`--project\`, \`--entity\` or \`--global\` outside a mapped checkout.`
+- Sweeping a backlog: claim one task, note on the rest. Not for trivia.
+- \`cairn learn\` needs \`--project\`, \`--entity\` or \`--global\` outside a mapped checkout.
+- ${MEMORY_LINE}`
 
 const timeoutMs = () => {
   const value = Number(process.env.CAIRN_HOOK_TIMEOUT_MS ?? 5000)
@@ -76,7 +86,7 @@ const handler = async (event: HookEvent): Promise<void> => {
 
   try {
     const workspaceDir = context.workspaceDir
-    const live = await briefing(workspaceDir)
+    const live = withoutMemoryLine(await briefing(workspaceDir))
     const files = (context.bootstrapFiles as BootstrapFile[]).filter((f) => f?.name !== FILE_NAME)
     files.push({
       name: FILE_NAME,

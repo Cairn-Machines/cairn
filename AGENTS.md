@@ -78,8 +78,8 @@ The session record is written for you. These are the things nothing can do for y
 
 - **Close what you finished**, with a resolution.
 - **Say what did not work** — `--kind attempt`. The next agent tries it again otherwise.
-- **Record what you learned**, scoped: `cairn learn`, or `cairn remember` for a one-line
-  preference, decision or lesson about a record (`reference.md`, memory).
+- **Record what you learned**: say what it is about; the address picks the store. A company
+  record: `cairn-os learn --about cos://…`; code: `cairn learn` (`reference.md`, memory).
 - **Checkpoint what you still hold**; `release` only what you hand back unfinished.
 
 Refer to tasks as `ACME-42` in prose. Types, statuses, priorities, the briefing

@@ -349,12 +349,22 @@ problem.
 
 **Memory layer (0.27.0)**
 
+- **Two stores.** Say what it is about; the address picks the store. A company record (a client,
+  lead, chantier, subject, member, the organisation) is Cairn OS memory:
+  `cairn-os learn "<claim>" --about cos://…`. Code and systems stay here:
+  `cairn learn "<title>" --project <KEY>`. Tie-break: does someone running the company need it,
+  or someone changing the code? `cairn remember|learn --about` a company record with no
+  `--project` or `--entity` runs the local `cairn-os learn` and writes nothing here, and the
+  server refuses such a fact from any other key. The two stores are joined by `cos://` anchors:
+  `cairn about P-12` lists what is held on a record and the sessions joined to it, with its link
+  in the Cairn OS console (`CAIRN_OS_ORIGIN`); a company session is kept as a stub (times, agent,
+  task refs, files), its words in Cairn OS.
 - **Kinds and states.** An entry is a `fact`, `preference`, `decision`, `lesson` or `episode`,
   and `active`, `proposed` or `archived`. `cairn remember "<claim>" --kind …` writes one line
   with no body; `learn` is unchanged.
 - **Anchors and URIs.** An entity can be an anchor of a kind (person, organisation, lead,
   project, system) with the URI of a record another system owns:
-  `cos://<ledger>/<client|lead|project|subject|entry|member|meeting|document>/<id>`,
+  `cos://<ledger>/<org|client|lead|project|subject|entry|member|meeting|document>/<id>`,
   `quarry://<instance>/<kind>/<id>`, `croft://<instance>/<ref>`, `gh://<owner>/<repo>/<issue|pull>/<n>`
   or `https://…`. The server keeps the link and never calls the other system; `cairn about <uri>`
   reads the record's label with that system's CLI and the caller's own key. A person is

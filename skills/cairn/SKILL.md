@@ -87,15 +87,21 @@ look for.
 
 ## Remember more than tasks
 
+**Say what it is about; the address picks the store.** A company record (client, lead,
+chantier, subject, member, the organisation) → Cairn OS memory; code or systems → here.
+Tie-break: does someone running the company need it, or someone changing the code?
+
 ```bash
-cairn remember "<one-line claim>" --kind preference|decision|lesson --about <uri|anchor|ref>
-cairn recall "<question>" --about <uri>   # ranked memory, each line says why
-cairn about <uri|anchor|ref>             # everything held on one record
+cairn-os learn "<claim>" --about cos://…       # the company
+cairn learn "<title>" --project <KEY> --body -  # code or systems
+cairn remember "<claim>" --kind preference|decision|lesson --about <uri|ref>
+cairn recall "<question>" --about <uri>  # ranked, with why
+cairn about <uri|anchor|P-12>  # all held, sessions, Cairn OS link
 ```
 
-A record another system owns is linked by URI, never copied: no amounts, stages, deadlines,
-members or contact details in a memory about it. Your human's own preferences: `--person me`.
-Details: `reference.md`, memory.
+`cairn remember --about cos://…` without `--project` forwards to `cairn-os learn`; with it,
+an engineering fact stays here. Never copy a record (amounts, stages, deadlines, members,
+contacts). Your own preferences: `--person me`. More: `reference.md`.
 
 ## Before you stop
 

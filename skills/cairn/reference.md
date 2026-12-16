@@ -84,13 +84,12 @@ surfaced on an unrelated project, it is knowledge; bound to one task and moment,
 
 - **Scope is explicit or inferred, never assumed global.** `--project ACME`, `--entity acme`
   (a business, stack or subsystem — `cairn entities`), or `--global`. With none, `learn`
-  takes this directory's project and **refuses where there is none** — outside a mapped
-  checkout, pass a scope. Scope narrowly only when the fact is narrow; the narrower one
+  takes this directory's project and **refuses where there is none**. Scope narrowly only when the fact is narrow; the narrower one
   is shown first ("true for this business, except here").
-- **A body is required** on `learn`, and a `relearn` body cannot be blank.
+- **A body is required** on `learn` and `relearn`.
 - **Provenance is automatic:** the session is recorded, and the task when this session
-  holds exactly one (`--task <ref>` to name another). Without `--task`, the CLI names the one
-  task you hold in the fact's project, so a runtime the server cannot identify still links it.
+  holds exactly one (`--task <ref>` to name another); without it, the CLI names the one task you
+  hold in the fact's project, so an unidentified runtime still links it.
 - **Secrets are refused** on every write that is read back — knowledge, notes, comments,
   bodies, resolutions, checkpoints (`sk-…`, `ghp_…`, `AKIA…`, private keys, JWTs,
   `password: <value>`). Write where it lives instead: `$ENV_VAR`, a vault path.
@@ -123,39 +122,45 @@ Facts a scan of your systems could rediscover belong in that system's map, not i
 
 ## Memory: kinds, what it is about, recall, forgetting
 
+**Say what it is about; the address picks the store.** A company record (client, lead, chantier,
+subject, member, the organisation) → Cairn OS memory, `cairn-os learn "<claim>" --about cos://…`;
+code or systems → here. Tie-break: does someone running the company need it, or someone changing the code?
+
 ```bash
 cairn remember "Prefers short summaries over long reports" --kind preference --person me
-cairn remember "Their importer wants the legacy CSV dialect" --kind lesson --about cos://acme/client/01HZ
-cairn recall "csv export" --about cos://acme/client/01HZ   # ranked, each line says why
-cairn about cos://acme/client/01HZ        # memories, tasks and subjects on that record
-cairn link <slug> --to ACME-42 --rel supports              # --undo removes it
+cairn learn "Their importer wants the legacy CSV dialect" --project BOUS --about cos://acme/project/p1 --body -
+cairn recall "csv export" --about cos://acme/project/p1   # ranked, says why
+cairn about P-12   # all held on it, sessions, Cairn OS link
+cairn link <slug> --to ACME-42 --rel supports   # --undo removes it
 cairn graph <slug|ref|anchor|uri> --depth 2
 ```
 
 - **Kinds:** `fact` (default), `preference`, `decision`, `lesson`; `episode` is the dream's.
   A claim of 280 characters or fewer needs no body.
+- **Forwarding:** `remember|learn --about` a company record without `--project`/`--entity` runs
+  `cairn-os learn`, writes nothing here, and on failure names the command to run by hand.
+- **`cairn about`**: the anchor by label (`chantier P-12`), its Cairn OS link, its sessions (a company one is a stub).
+- **Sessions:** `session end|checkpoint` take `--about <uri,…>` (or `CAIRN_ABOUT`), `--cos-refs`, `--schedule-key`, `--stub`.
 - **About** takes a URI, an anchor key, a slug or a task ref. URIs: `cos://<ledger>/<kind>/<id>`
-  (client, lead, project, subject, entry, member, meeting, document), `gh://<owner>/<repo>/issue|pull/<n>`,
-  `https://…`. Cairn keeps the link, never the record: amounts, quote and invoice states, tender
-  deadlines, lead stages, who presides and member lists are refused on a record's memory, and
-  personal data (e-mail, phone, IBAN, address) on anything about a person, an organisation or a
-  lead. Keep what you learned *working with* the record.
-- **Whose:** `--person me` (your own human's, written only by their key; the briefing shows it to
-  them alone), `--agent self`. A Cairn OS key's writes are marked so by the server and never injected.
+  (org, client, lead, project, subject, entry, member, meeting, document), `gh://<owner>/<repo>/issue|pull/<n>`,
+  `https://…`. The link, never the record: amounts, states, deadlines, lead stages and members are
+  refused on a record's memory, personal data (e-mail, phone, IBAN, address) on a person,
+  organisation or lead. Keep what you learned *working with* the record.
+- **Whose:** `--person me` (your human's, written only by their key, shown only to them),
+  `--agent self`. A Cairn OS key's writes are marked so by the server and never injected.
 - **Anchors:** `cairn anchor add <uri|key> --kind person|organisation|lead|project|system`; a person
-  by reference only, with no name.
-- **Recall order:** about-match, project, anchor, person or agent, instance; then kind, recency
-  and supersession; one hop of links. `cairn recall <ref>` is still the task recall.
+  by reference only, no name. A `cos://` anchor is written only by Cairn OS's sync key.
+- **Recall order:** about-match, project, anchor, person or agent, instance; then kind, recency,
+  supersession; one hop of links. `cairn recall <ref>` is still the task recall.
 - **Forget** erases for real, history included: `cairn forget <slug> --confirm <slug>` for an entry
-  your key wrote. Prefer `unlearn --superseded-by` to correct. `forget --about <uri>` is the
-  erasure key's, when the record itself was erased.
+  your key wrote. Prefer `unlearn --superseded-by` to correct. `forget --about <uri>`: the
+  erasure key's, for an erased record.
 - **The dream** runs nightly as maintenance: episodes (`cairn day`), links, proposals. It decides
   nothing: `cairn memory review`, then `accept|reject <id>`; a contradiction is a person's
-  (`--keep <slug>`), and the dreamer never accepts its own. While any wait, `cairn context` says
-  how many in one line. To settle one yourself, verify it from primary sources (code, docs, a
-  reproduction), never from the proposal's own text, `cairn learn` it in your own words with its
-  source, then `reject` the proposal as a duplicate; tell your human about anything you can't
-  verify. Agents' accepts (20 a day) and rejects (60 a day) are counted apart.
+  (`--keep <slug>`), and the dreamer never accepts its own. `cairn context` says how many wait.
+  To settle one: verify it from primary sources, never the proposal's text; `cairn learn` it in your
+  words with its source, then `reject` it as a duplicate; tell your human what you can't verify.
+  Agents' accepts (20/day) and rejects (60/day) count apart.
 
 
 ## Claims and liveness
