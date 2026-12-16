@@ -346,6 +346,33 @@ export const GraphView = ({ graph: incoming }: Props) => {
     [schedule],
   )
 
+  // How to use it, and what the spotlight has lit: one text, drawn in the
+  // toolbar on a wide screen and at the foot on a phone.
+  const hint = (
+    <>
+      {spotlight ? (
+        <span className="text-fg">
+          {litCount} {litCount === 1 ? 'entry' : 'entries'}{' '}
+          {spotlight.kind === 'find' ? 'match' : 'in'} {spotlightName(spotlight)}
+          <span className="text-fg-subtle"> · everything else dimmed</span>
+        </span>
+      ) : (
+        <>
+          <span className="hidden sm:inline">
+            {mode === 'scene' && able
+              ? 'Hover to name it · drag to orbit · scroll toward the cursor · double-click to reset'
+              : 'Hover a node · drag to pan · scroll to zoom · double-click to reset'}
+          </span>
+          <span className="sm:hidden">
+            {mode === 'scene' && able
+              ? 'Tap a node · drag to orbit · pinch to move in · double-tap to reset'
+              : 'Tap a node · drag to pan · pinch to zoom'}
+          </span>
+        </>
+      )}
+    </>
+  )
+
   return (
     <div
       ref={frameRef}
@@ -420,244 +447,235 @@ export const GraphView = ({ graph: incoming }: Props) => {
         {hoverAnnouncement(card)}
       </p>
 
-      {/* How to use it, and what the spotlight has lit. Written for whatever is
-          actually being used: on a phone the flat map's bar read "Hover a node
-          · scroll to zoom", naming two gestures that do not exist there and
-          omitting the one that does.
-          Narrower than half the map less the picker, so a long line wraps
-          beside the spotlight instead of sliding under it; on a phone, where
-          there is no room beside it at all, it moves to the foot, which the
-          legend leaves free there. */}
+      {/* How to use it, at the foot on a phone, where the toolbar leaves no
+          room beside it; the legend leaves the foot free there. */}
       <div
         className={cn(
           CHROME,
-          'text-fg-subtle pointer-events-none absolute bottom-2 left-2 max-w-[calc(100%-11rem)] rounded-lg px-2.5 py-1.5 text-meta leading-snug sm:top-2 sm:bottom-auto sm:max-w-[calc(50%-8.5rem)]',
+          'text-fg-subtle pointer-events-none absolute bottom-2 left-2 max-w-[calc(100%-11rem)] rounded-lg px-2.5 py-1.5 text-meta leading-snug sm:hidden',
         )}
       >
-        {spotlight ? (
-          <span className="text-fg">
-            {litCount} {litCount === 1 ? 'entry' : 'entries'}{' '}
-            {spotlight.kind === 'find' ? 'match' : 'in'} {spotlightName(spotlight)}
-            <span className="text-fg-subtle"> · everything else dimmed</span>
-          </span>
-        ) : (
-          <>
-            <span className="hidden sm:inline">
-              {mode === 'scene' && able
-                ? 'Hover to name it · drag to orbit · scroll toward the cursor · double-click to reset'
-                : 'Hover a node · drag to pan · scroll to zoom · double-click to reset'}
-            </span>
-            <span className="sm:hidden">
-              {mode === 'scene' && able
-                ? 'Tap a node · drag to orbit · pinch to move in · double-tap to reset'
-                : 'Tap a node · drag to pan · pinch to zoom'}
-            </span>
-          </>
-        )}
+        {hint}
       </div>
 
-      {/* Where is my project on this map.
-          Grouping by project was the other way to answer it, and the corpus
-          argues against: a median of three entries per project, eight of
-          fifteen under five, and 12% belonging to none. Thirty-five
-          gravitational wells over that is confetti. A highlight answers the
-          same question without moving anything, which is also more honest —
-          you see how scattered a project's knowledge really is rather than a
-          clump the layout invented. */}
-      <div className="absolute top-[0.625rem] left-1/2 flex -translate-x-1/2 items-center gap-1.5">
-        <div className={cn(CHROME, 'relative flex items-center rounded-md')}>
-          <Search size={13} aria-hidden className="text-fg-subtle pointer-events-none absolute left-2" />
-          <Input
-            ref={searchRef}
-            size="sm"
-            value={query}
-            onChange={(e) => search(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') {
-                search('')
-                e.currentTarget.blur()
-              }
-            }}
-            placeholder="Find an entry  /"
-            aria-label="Find an entry by title or slug"
-            className="w-36 pl-7 sm:w-48"
-          />
-          {query ? (
-            <button
-              type="button"
-              aria-label="Clear search"
-              onClick={() => search('')}
-              className="text-fg-subtle hover:text-fg absolute right-1.5"
-            >
-              <X size={12} aria-hidden />
-            </button>
-          ) : null}
-        </div>
-        <div className="raised flex rounded-md">
-        <Select
-          size="sm"
-          aria-label="Light up one project or entity"
-          className="max-w-[14rem]"
-          value={spotlight && spotlight.kind !== 'find' ? `${spotlight.kind}:${spotlight.key}` : ''}
-          onChange={(e) => {
-            const v = e.target.value
-            setQuery('')
-            if (!v) return setSpotlight(null)
-            const [kind, key] = v.split(':')
-            setSpotlight({ kind: kind as 'project' | 'entity' | 'island', key: key as string })
-          }}
+      {/* One toolbar that wraps, so nothing is laid over anything else
+          (CAIRN-463, round 2): at 390 the project picker sat under the
+          Spatial/Flat toggle, and at 1440 the hint ran under the search. The
+          hint takes what room is left; the controls keep their size. */}
+      <div className="pointer-events-none absolute inset-x-2 top-2 z-[5] flex flex-wrap items-start gap-1.5">
+        <div
+          className={cn(
+            CHROME,
+            'text-fg-subtle hidden min-w-0 flex-1 basis-56 rounded-lg px-2.5 py-1.5 text-meta leading-snug sm:block',
+          )}
         >
-          <option value="">Everything</option>
-          {options.entities.length > 0 ? (
-            <optgroup label="Worlds">
-              {options.entities.map((o) => (
-                <option key={`entity:${o.key}`} value={`entity:${o.key}`}>
-                  {o.label} ({o.count})
-                </option>
-              ))}
-            </optgroup>
-          ) : null}
-          {options.projects.length > 0 ? (
-            <optgroup label="Projects">
-              {options.projects.map((o) => (
-                <option key={`project:${o.key}`} value={`project:${o.key}`}>
-                  {o.label} ({o.count})
-                </option>
-              ))}
-            </optgroup>
-          ) : null}
-          {options.islands.length > 0 ? (
-            <optgroup label="Islands">
-              {options.islands.map((o) => (
-                <option key={`island:${o.key}`} value={`island:${o.key}`}>
-                  {o.label} ({o.count})
-                </option>
-              ))}
-            </optgroup>
-          ) : null}
-        </Select>
+          {hint}
         </div>
-      </div>
+        {/* Where is my project on this map.
+            Grouping by project was the other way to answer it, and the corpus
+            argues against: a median of three entries per project, eight of
+            fifteen under five, and 12% belonging to none. Thirty-five
+            gravitational wells over that is confetti. A highlight answers the
+            same question without moving anything, which is also more honest —
+            you see how scattered a project's knowledge really is rather than a
+            clump the layout invented. */}
+        <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
+          <div className={cn(CHROME, 'relative flex items-center rounded-md')}>
+            <Search size={13} aria-hidden className="text-fg-subtle pointer-events-none absolute left-2" />
+            <Input
+              ref={searchRef}
+              size="sm"
+              value={query}
+              onChange={(e) => search(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  search('')
+                  e.currentTarget.blur()
+                }
+              }}
+              placeholder="Find an entry  /"
+              aria-label="Find an entry by title or slug"
+              className="w-32 pl-7 sm:w-48"
+            />
+            {query ? (
+              <button
+                type="button"
+                aria-label="Clear search"
+                onClick={() => search('')}
+                className="text-fg-subtle hover:text-fg absolute right-1.5"
+              >
+                <X size={12} aria-hidden />
+              </button>
+            ) : null}
+          </div>
+          <div className="raised flex rounded-md">
+          <Select
+            size="sm"
+            aria-label="Light up one project or entity"
+            className="max-w-[9.5rem] sm:max-w-[14rem]"
+            value={spotlight && spotlight.kind !== 'find' ? `${spotlight.kind}:${spotlight.key}` : ''}
+            onChange={(e) => {
+              const v = e.target.value
+              setQuery('')
+              if (!v) return setSpotlight(null)
+              const [kind, key] = v.split(':')
+              setSpotlight({ kind: kind as 'project' | 'entity' | 'island', key: key as string })
+            }}
+          >
+            <option value="">Everything</option>
+            {options.entities.length > 0 ? (
+              <optgroup label="Worlds">
+                {options.entities.map((o) => (
+                  <option key={`entity:${o.key}`} value={`entity:${o.key}`}>
+                    {o.label} ({o.count})
+                  </option>
+                ))}
+              </optgroup>
+            ) : null}
+            {options.projects.length > 0 ? (
+              <optgroup label="Projects">
+                {options.projects.map((o) => (
+                  <option key={`project:${o.key}`} value={`project:${o.key}`}>
+                    {o.label} ({o.count})
+                  </option>
+                ))}
+              </optgroup>
+            ) : null}
+            {options.islands.length > 0 ? (
+              <optgroup label="Islands">
+                {options.islands.map((o) => (
+                  <option key={`island:${o.key}`} value={`island:${o.key}`}>
+                    {o.label} ({o.count})
+                  </option>
+                ))}
+              </optgroup>
+            ) : null}
+          </Select>
+          </div>
+        </div>
 
-      {/* Flat or spatial. Offered rather than decided, because the two are
-          good at different things: the scene shows how the corpus clusters,
-          the flat map shows what is joined to nothing without anything being
-          able to hide behind anything else. Hidden entirely where WebGL is
-          unavailable — a toggle to something that cannot be drawn is worse
-          than no toggle. */}
-      <div className="absolute top-2 right-2 flex flex-col items-end gap-1.5">
-        {able ? (
+        {/* Flat or spatial. Offered rather than decided, because the two are
+            good at different things: the scene shows how the corpus clusters,
+            the flat map shows what is joined to nothing without anything being
+            able to hide behind anything else. Hidden entirely where WebGL is
+            unavailable — a toggle to something that cannot be drawn is worse
+            than no toggle. */}
+        <div className="pointer-events-auto ml-auto flex flex-wrap items-start justify-end gap-1.5 sm:flex-col sm:flex-nowrap sm:items-end">
+          {able ? (
+            <div
+              role="group"
+              aria-label="How to draw the map"
+              className={cn(CHROME, 'flex items-center gap-0.5 rounded-full p-0.5')}
+            >
+              <Button
+                size="sm"
+                variant="ghost"
+                aria-pressed={mode === 'scene'}
+                onClick={() => choose('scene')}
+                title="Spatial — drag to orbit"
+                className={SEGMENT}
+              >
+                <Box size={13} aria-hidden />
+                Spatial
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                aria-pressed={mode === 'flat'}
+                onClick={() => choose('flat')}
+                title="Flat — every entry visible at once"
+                className={SEGMENT}
+              >
+                <MapIcon size={13} aria-hidden />
+                Flat
+              </Button>
+            </div>
+          ) : null}
+          {/* Last on a phone, on a row of its own, so the toolbar is three
+              rows there whatever the mode; in its place in the column above. */}
           <div
             role="group"
-            aria-label="How to draw the map"
-            className={cn(CHROME, 'flex items-center gap-0.5 rounded-full p-0.5')}
+            aria-label="What the colour says"
+            className={cn(CHROME, 'order-last flex items-center gap-0.5 rounded-full p-0.5 sm:order-none')}
           >
-            <Button
-              size="sm"
-              variant="ghost"
-              aria-pressed={mode === 'scene'}
-              onClick={() => choose('scene')}
-              title="Spatial — drag to orbit"
-              className={SEGMENT}
-            >
-              <Box size={13} aria-hidden />
-              Spatial
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              aria-pressed={mode === 'flat'}
-              onClick={() => choose('flat')}
-              title="Flat — every entry visible at once"
-              className={SEGMENT}
-            >
-              <MapIcon size={13} aria-hidden />
-              Flat
-            </Button>
+            {COLOUR_MODES.map((m) => (
+              <Button
+                key={m.key}
+                size="sm"
+                variant="ghost"
+                aria-pressed={colourBy === m.key}
+                onClick={() => setColourBy(m.key)}
+                title={m.hint}
+                className={SEGMENT}
+              >
+                {m.label}
+              </Button>
+            ))}
           </div>
-        ) : null}
-        <div
-          role="group"
-          aria-label="What the colour says"
-          className={cn(CHROME, 'flex items-center gap-0.5 rounded-full p-0.5')}
-        >
-          {COLOUR_MODES.map((m) => (
-            <Button
-              key={m.key}
-              size="sm"
-              variant="ghost"
-              aria-pressed={colourBy === m.key}
-              onClick={() => setColourBy(m.key)}
-              title={m.hint}
-              className={SEGMENT}
-            >
-              {m.label}
-            </Button>
-          ))}
+          {able ? (
+            <>
+            {/* A server layout is clustered by project already (CAIRN-463); the
+                choice exists only for a graph the browser lays out itself. */}
+            {mode === 'scene' && !graph.hubs ? (
+              <div
+                role="group"
+                aria-label="How the spatial map is arranged"
+                className={cn(CHROME, 'flex items-center gap-0.5 rounded-full p-0.5')}
+              >
+                {(['clusters', 'links'] as const).map((a) => (
+                  <Button
+                    key={a}
+                    size="sm"
+                    variant="ghost"
+                    aria-pressed={arrange === a}
+                    onClick={() => setArrange(a)}
+                    title={a === 'clusters' ? 'Every project gets a place of its own' : 'Let the links decide where things sit'}
+                    className={SEGMENT}
+                  >
+                    {a === 'clusters' ? 'Clusters' : 'Links'}
+                  </Button>
+                ))}
+              </div>
+            ) : null}
+            {mode === 'scene' ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                aria-pressed={touring}
+                onClick={() => (touring ? stopTour() : setTouring(true))}
+                title={touring ? 'Stop the tour' : 'Fly from project to project'}
+                className={cn(CHROME, SEGMENT)}
+              >
+                {touring ? <Square size={12} aria-hidden /> : <Play size={12} aria-hidden />}
+                {touring ? 'Stop' : 'Tour'}
+              </Button>
+            ) : null}
+            {/* Only where it changes something: the glows are the scene's, and
+                with one entity there is nothing to choose between. */}
+            {mode === 'scene' && canGroupByEntity ? (
+              <div
+                role="group"
+                aria-label="What the glows group"
+                className={cn(CHROME, 'flex items-center gap-0.5 rounded-full p-0.5')}
+              >
+                {(['project', 'entity'] as const).map((g) => (
+                  <Button
+                    key={g}
+                    size="sm"
+                    variant="ghost"
+                    aria-pressed={grouping === g}
+                    onClick={() => chooseGrouping(g)}
+                    title={g === 'project' ? 'A glow around each project' : 'A glow around each entity'}
+                    className={SEGMENT}
+                  >
+                    {g === 'project' ? 'Projects' : 'Entities'}
+                  </Button>
+                ))}
+              </div>
+            ) : null}
+            </>
+          ) : null}
         </div>
-        {able ? (
-          <>
-          {/* A server layout is clustered by project already (CAIRN-463); the
-              choice exists only for a graph the browser lays out itself. */}
-          {mode === 'scene' && !graph.hubs ? (
-            <div
-              role="group"
-              aria-label="How the spatial map is arranged"
-              className={cn(CHROME, 'flex items-center gap-0.5 rounded-full p-0.5')}
-            >
-              {(['clusters', 'links'] as const).map((a) => (
-                <Button
-                  key={a}
-                  size="sm"
-                  variant="ghost"
-                  aria-pressed={arrange === a}
-                  onClick={() => setArrange(a)}
-                  title={a === 'clusters' ? 'Every project gets a place of its own' : 'Let the links decide where things sit'}
-                  className={SEGMENT}
-                >
-                  {a === 'clusters' ? 'Clusters' : 'Links'}
-                </Button>
-              ))}
-            </div>
-          ) : null}
-          {mode === 'scene' ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              aria-pressed={touring}
-              onClick={() => (touring ? stopTour() : setTouring(true))}
-              title={touring ? 'Stop the tour' : 'Fly from project to project'}
-              className={cn(CHROME, SEGMENT)}
-            >
-              {touring ? <Square size={12} aria-hidden /> : <Play size={12} aria-hidden />}
-              {touring ? 'Stop' : 'Tour'}
-            </Button>
-          ) : null}
-          {/* Only where it changes something: the glows are the scene's, and
-              with one entity there is nothing to choose between. */}
-          {mode === 'scene' && canGroupByEntity ? (
-            <div
-              role="group"
-              aria-label="What the glows group"
-              className={cn(CHROME, 'flex items-center gap-0.5 rounded-full p-0.5')}
-            >
-              {(['project', 'entity'] as const).map((g) => (
-                <Button
-                  key={g}
-                  size="sm"
-                  variant="ghost"
-                  aria-pressed={grouping === g}
-                  onClick={() => chooseGrouping(g)}
-                  title={g === 'project' ? 'A glow around each project' : 'A glow around each entity'}
-                  className={SEGMENT}
-                >
-                  {g === 'project' ? 'Projects' : 'Entities'}
-                </Button>
-              ))}
-            </div>
-          ) : null}
-          </>
-        ) : null}
       </div>
 
       {/* The legend, because "what are the dotted red circles?" was the first

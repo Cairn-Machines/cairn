@@ -34,6 +34,34 @@ out under **Breaking** with what to do about it.
   own; names never overlap and stay clear of the controls at 1440 and 390. Only an entry joined to
   nothing at all sits on the ring around it, and `cairn gaps` counts the same. The map comes from
   `GET /api/v1/knowledge/map` (packed, kept until the corpus changes, capped at 12000 nodes).
+- **Tasks are joined the way their own text says** (CAIRN-463). Each rule writes under its own
+  name: `parent-phrase` (« part of / child of / piece of / follow-up to|of|from X », « under X »
+  makes X the parent of a task that has none; `tasks.parent_rule` says so, and reparenting by hand
+  clears it; across projects too), `follows-phrase` (the same phrase naming another task than the
+  parent: a `follows` row in the new `task_links`), `blocked-phrase` (« blocked by / depends on X
+  » as a dependency, not its negation, not « after X », never a loop), `checkpoint` (a task ref in
+  a checkpoint is a mention, the automatic « still held » one excepted) and `session-text-ref` (a
+  task named in a session's request or completed summary and not in its `task_refs`, in the new
+  `session_mentions`; never read by the end-of-session checkpoint). The phrase rules run when a
+  task is created; migration 102 installs them, 103 runs the backfill once, and
+  `scripts/links-backfill.mjs` reruns both backfills. Same branch and similar titles are not rules:
+  too many false positives.
+- **Around and the map draw mentions.** A task's mentions are a weighted « mentions » edge in Around
+  and a task-to-task join on the map, except from a task naming more than 30 others (a supervisor
+  log, a sweep). Around also draws follow-ups and the sessions that worked on a task or named it.
+  Vitals counts the tasks joined to nothing.
+- **`cairn add` while holding a task** files a task whose title or body names the held task under
+  it, and otherwise prints the `cairn update <ref> --parent <held>` line, for an agent runtime;
+  `cairn learn` names the one task you hold in the fact's project when `--task` is not given, and
+  its help documents `--task`. A Codex thread (`CODEX_THREAD_ID`) is sent as the session.
+
+### Fixed
+
+- **Code-mode sessions link to their tasks.** The session-end hook reads the cairn commands and
+  paths inside Claude Code REPL scripts (`input.code`), not only shell commands.
+- **The map's toolbar wraps** instead of laying the project picker under the Spatial/Flat toggle at
+  390 and the hint under the search at 1440; hovering names the entry once (the card), not twice;
+  project names in light mode sit on a plate of the ground and read over their own cluster.
 
 ## [0.27.0] — 2026-12-15
 

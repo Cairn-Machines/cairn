@@ -529,6 +529,9 @@ export const GraphFlat = ({ graph: incoming, focused, setFocused, spotlight, col
       if (clash) continue
 
       placed.push({ x, y, w, h })
+      // The hover card names the hovered entry; a title over it as well said
+      // it twice (CAIRN-463). Its room is kept so neighbours stay clear of it.
+      if (n.slug === focused) continue
       out.push({ node: n, text, size })
       if (out.length >= 60) break
     }

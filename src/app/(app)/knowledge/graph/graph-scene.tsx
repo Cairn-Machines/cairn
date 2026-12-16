@@ -809,7 +809,7 @@ export const GraphScene = ({ graph, onHover, focused, spotlight, grouping, colou
       const memo = inkCache.get(key + (palette.dark ? 'd' : 'l'))
       if (memo) return memo
       const c = new THREE.Color(worldHue.get(key) ?? entityColor(key))
-      if (!palette.dark) c.lerp(new THREE.Color(0x000000), 0.42)
+      if (!palette.dark) c.lerp(new THREE.Color(0x000000), 0.55)
       const out = `#${c.getHexString()}`
       inkCache.set(key + (palette.dark ? 'd' : 'l'), out)
       return out
@@ -1149,12 +1149,20 @@ export const GraphScene = ({ graph, onHover, focused, spotlight, grouping, colou
         // A name sits on its own cluster now (CAIRN-463): a tight halo first,
         // so the dots right under the letters give way too.
         span.style.textShadow = '0 0 2px var(--bg), 0 0 4px var(--bg), 0 0 8px var(--bg), 0 0 14px var(--bg)'
+        // On white a halo is not enough over a cluster of the same hue: Cal
+        // found the names faint there. A plate of the ground behind the word
+        // is (CAIRN-463, round 2); the dark ground keeps the bare halo.
+        if (!palette.dark) {
+          span.style.background = 'color-mix(in srgb, var(--bg) 82%, transparent)'
+          span.style.padding = '2px 4px'
+          span.style.borderRadius = '4px'
+        }
         // Out of the way the moment anything is being looked at.
         const lit = spotRef.current
         const dimmed =
           Boolean(focusedRef.current) ||
           Boolean(lit && !(lit.kind === grouping && lit.key === world.key))
-        span.style.opacity = dimmed ? '0.25' : spot.moved ? '0.8' : '0.92'
+        span.style.opacity = dimmed ? '0.25' : spot.moved ? '0.8' : palette.dark ? '0.92' : '1'
         span.style.transform = `translate3d(${spot.left}px, ${spot.top}px, 0)`
         span.style.display = ''
       })
@@ -1227,6 +1235,10 @@ export const GraphScene = ({ graph, onHover, focused, spotlight, grouping, colou
         if (placed.some((b) => bx < b.x + b.w && bx + bw > b.x && c.y < b.y + b.h && c.y + bh > b.y))
           continue
         placed.push({ x: bx, y: c.y, w: bw, h: bh })
+        // The hover card already names the entry under the pointer; a second
+        // floating title over it said the same thing twice (CAIRN-463). Its
+        // place is still kept, so no neighbour's title lands on the node.
+        if (c.node.slug === slug) continue
 
         let span = pool[used]
         if (!span) {

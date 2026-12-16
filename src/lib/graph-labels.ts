@@ -28,8 +28,8 @@ export const labelBox = (name: string, count: number): { w: number; h: number } 
 
 const GAP = 4
 
-/** How far down the map names start: clear of the controls floating over its top, two rows of them on a phone. */
-export const labelCeiling = (width: number): number => (width < 640 ? 112 : 52)
+/** How far down the map names start: clear of the toolbar over its top, three rows of it on a phone. */
+export const labelCeiling = (width: number): number => (width < 640 ? 150 : 52)
 
 const overlaps = (a: { left: number; top: number; w: number; h: number }, b: { left: number; top: number; w: number; h: number }) =>
   a.left < b.left + b.w + GAP && a.left + a.w + GAP > b.left && a.top < b.top + b.h + GAP && a.top + a.h + GAP > b.top
