@@ -13,7 +13,7 @@ export type Mention = {
   ref: string
   title: string
   status: string
-  source: 'note' | 'comment' | 'description' | 'resolution'
+  source: 'note' | 'comment' | 'description' | 'resolution' | 'title'
   /** The note's kind, when the mention is in a note. */
   kind: string | null
   by: string | null
@@ -72,7 +72,7 @@ export const mentionsOf = async (
                      case when m.source = 'resolution' then s.resolved_by end,
                      s.actor_id) as by,
             coalesce(n.note, c.content,
-                     case m.source when 'description' then s.description else s.resolution end) as text,
+                     case m.source when 'description' then s.description when 'title' then s.title else s.resolution end) as text,
             count(*) over () as total
        from task_mentions m
        join tasks s on s.id = m.source_task_id
