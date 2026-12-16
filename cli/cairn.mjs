@@ -3159,7 +3159,7 @@ const refuseRelated = (merged, self) => {
  * known here. Anything with nothing to say prints nothing at all -- an empty
  * heading is noise that trains the reader to skip the block.
  */
-const renderContext = (d, { fileOnly = false } = {}) => {
+const renderContext = (d, { fileOnly = false, proposals = 0 } = {}) => {
   const out = []
 
   // A file read is a narrow question. Answering it with the whole project
@@ -3286,6 +3286,7 @@ const renderContext = (d, { fileOnly = false } = {}) => {
 
   // The Lab, when this instance has it on and there is something in it.
   out.push(...labBriefing(d.lab))
+  out.push(...proposalsBriefing(proposals))
 
   if (out.length === 1) return ''
   out.push('', ...BRIEFING_RULES)
@@ -4522,6 +4523,40 @@ const positionFlag = () => {
   const n = Number(need(flags.position, '--position needs a number'))
   if (!Number.isInteger(n) || n < 0) die('--position is a whole number, 0 first')
   return n
+}
+
+/**
+ * How many memory proposals wait, the list `cairn memory review` prints, asked
+ * with this key so it counts what this caller may see. A hint for the
+ * briefing: cut well inside the session hook's deadline, and an older server,
+ * a refusal or a timeout is 0, never an error.
+ */
+const PROPOSALS_HINT_MS = 1500
+const waitingProposals = async () => {
+  try {
+    const signal = AbortSignal.timeout(Math.min(DEADLINE_MS, PROPOSALS_HINT_MS))
+    const res = await fetchRateLimited(
+      () => fetch(`${BASE}/api/v1/memory/proposals`, { headers: authHeaders(), signal }),
+      signal,
+    )
+    const payload = await res.json()
+    if (!payload?.success) return 0
+    const n = Number(payload.data?.count ?? payload.data?.results?.length)
+    return Number.isInteger(n) && n > 0 ? n : 0
+  } catch {
+    return 0
+  }
+}
+
+/** One line when proposals wait for review, nothing when none do. */
+const proposalsBriefing = (n) => {
+  if (!n) return []
+  return [
+    '',
+    `Memory: ${n} proposal${n === 1 ? ' waits' : 's wait'} for review (cairn memory review). Check each one: what you can verify, ` +
+      'learn in your own words (cairn learn) and reject the proposal as a duplicate (cairn memory reject <id> --reason "..."); ' +
+      `tell your human about the rest in your first reply, with ${BASE}/knowledge/proposals.`,
+  ]
 }
 
 /**
@@ -7673,12 +7708,14 @@ const commands = {
       const [file] = SHARE_LOCATION ? [flags.file] : repoRelativeFiles([String(flags.file)], cwd)
       if (file) params.set('file', file)
     }
+    // Asked beside the briefing, never before it: a file read and --json do not carry it.
+    const proposals = flags.file || FORMAT === 'json' ? 0 : waitingProposals()
     const data = await request('GET', `/api/v1/context?${params}`)
     // The one request every session makes: it is how help learns whether the
     // Lab is on here, without sending anything itself.
     rememberLab(Boolean(data?.lab))
     if (FORMAT === 'json') return emit(data)
-    process.stdout.write(renderContext(data, { fileOnly: Boolean(flags.file) }))
+    process.stdout.write(renderContext(data, { fileOnly: Boolean(flags.file), proposals: await proposals }))
   },
 
   /**

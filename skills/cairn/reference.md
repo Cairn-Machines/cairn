@@ -150,7 +150,8 @@ cairn graph <slug|ref|anchor|uri> --depth 2
   erasure key's, when the record itself was erased.
 - **The dream** runs nightly as maintenance: episodes (`cairn day`), links, proposals. It decides
   nothing: `cairn memory review`, then `accept|reject <id>`; a contradiction is a person's
-  (`--keep <slug>`), and the dreamer never accepts its own.
+  (`--keep <slug>`), and the dreamer never accepts its own. While any wait, `cairn context` says
+  how many in one line.
 
 
 ## Claims and liveness

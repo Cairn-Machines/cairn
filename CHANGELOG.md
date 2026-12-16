@@ -9,6 +9,14 @@ out under **Breaking** with what to do about it.
 
 ## [Unreleased]
 
+### Added
+
+- **The briefing names waiting memory proposals.** `cairn context` asks the list `cairn memory
+  review` prints, beside the briefing and cut at 1.5 s, and adds one line when it is not empty: how
+  many wait, check and reject the duplicates of what you can verify (`cairn learn`, `cairn memory
+  reject`), and tell your human about the rest with `<url>/knowledge/proposals`. Nothing when none
+  wait; a refusal, an older server or a timeout prints nothing more.
+
 ## [0.27.0] — 2026-12-15
 
 ### Added
