@@ -9,6 +9,8 @@ out under **Breaking** with what to do about it.
 
 ## [Unreleased]
 
+## [0.28.1] — 2026-12-18
+
 ### Fixed
 
 - **A record's side carries its bound projects' knowledge, and only the sessions that name it**
@@ -2647,7 +2649,8 @@ which it became something somebody else could reasonably run.
   vitals, sweep transcripts from runtimes that have no session-end event.
 - Backup and restore-drill scripts, because an untested backup is not a backup.
 
-[Unreleased]: https://github.com/montytorr/cairn/compare/v0.28.0...HEAD
+[Unreleased]: https://github.com/montytorr/cairn/compare/v0.28.1...HEAD
+[0.28.1]: https://github.com/montytorr/cairn/compare/v0.28.0...v0.28.1
 [0.28.0]: https://github.com/montytorr/cairn/compare/v0.27.1...v0.28.0
 [0.27.1]: https://github.com/montytorr/cairn/compare/v0.27.0...v0.27.1
 [0.27.0]: https://github.com/montytorr/cairn/compare/v0.26.3...v0.27.0
