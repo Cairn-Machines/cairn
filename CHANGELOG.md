@@ -9,6 +9,25 @@ out under **Breaking** with what to do about it.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A record's side carries its bound projects' knowledge, and only the sessions that name it**
+  (COS-2417 follow-up). `GET /api/v1/anchors/{address}/about` and `/memory/about` add, after
+  the memories about the record, at most 12 live, shared entries of the projects bound to its
+  anchor (`via: project`, with `projects`, `score` and `why`), ranked for the record: what
+  names it (its address or short ref as a word), what was learned on a task anchored to it or
+  in a session that names it, what shares the words of those tasks and sessions, then kind and
+  age as recall weighs them, an entry filed under other projects too ranked lower. A person's
+  or an agent's own entry, one scoped to or about another record, and what Cairn OS wrote are
+  left out. `knowledge` { projects, total, shown } says which projects were read and how many
+  entries applied, so a reader can tell « no project bound » from « nothing known ».
+  Sessions are only those that name the record (`explicit`, `cos-cli`, `task`): a session
+  that only ran in a bound project is no longer one of its sessions, in `about`, the anchors
+  list, the map and Around; `sessions.leftOut` counts them. `cairn about` prints both.
+  The memories about the record itself now pass the same gate as recall (at most 200): live,
+  current and unexpired only, and a person's or an agent's own entry reaches only its owner,
+  never a Cairn OS key, which reads for everyone who governs.
+
 ## [0.28.0] — 2026-12-16
 
 ### Added

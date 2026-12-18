@@ -578,8 +578,25 @@ export type AboutResult = {
   subjects: { ref: string; title: string }[]
 }
 
-/** Everything Croft holds on one record or anchor, without its label: the CLI resolves that live. */
-export const aboutTarget = async (raw: string): Promise<AboutResult> => {
+/** At most this many memories about one record. */
+const ABOUT_MEMORIES_MAX = 200
+
+/**
+ * What about may hand out (as recall does, recall.ts): live, current, not
+ * expired, and nobody else's own. A person's own entry reaches only that
+ * person, a runtime's own only that runtime, and neither a Cairn OS key,
+ * which reads for everyone who governs. $6 the viewer's user, $7 its agent.
+ */
+const LIVE_AND_SHARED = `k.state = 'active' and k.superseded_by is null and (k.expires_at is null or k.expires_at > now())
+            and not exists (select 1 from knowledge_people x where x.knowledge_id = k.id and x.user_id is distinct from $6::uuid)
+            and not exists (select 1 from knowledge_agents x where x.knowledge_id = k.id and x.agent_name is distinct from $7::text)`
+
+/**
+ * Everything Croft holds on one record or anchor, without its label: the CLI
+ * resolves that live. `viewer`: whose own entries may be shown; none, only
+ * what is shared.
+ */
+export const aboutTarget = async (raw: string, viewer: { userId: string; agentName?: string | null } | null = null): Promise<AboutResult> => {
   const target = await resolveTarget(raw)
   const anchorId = target.anchor?.id ?? null
   const uri = target.uri ?? null
@@ -592,22 +609,27 @@ export const aboutTarget = async (raw: string): Promise<AboutResult> => {
              from entities e where e.id = $1`, [anchorId])
       : Promise.resolve({ rows: [] as Record<string, unknown>[] }),
     pool().query(
-      `select k.slug, k.title, k.kind, k.state, k.source, 'about' as via from knowledge k
-        where exists (select 1 from knowledge_links l where l.knowledge_id = k.id and l.rel = 'about'
-                       and (($1::text is not null and l.target_uri = $1)
-                         or ($2::uuid is not null and l.target_entity_id = $2::uuid)
-                         or ($3::uuid is not null and l.target_knowledge_id = $3::uuid)
-                         or ($4::uuid is not null and l.target_task_id = $4::uuid)
-                         or ($5::uuid is not null and l.target_subject_id = $5::uuid)))
-       union
-       select k.slug, k.title, k.kind, k.state, k.source, 'anchor' from knowledge k
-         join knowledge_entities ke on ke.knowledge_id = k.id
-        where $2::uuid is not null and ke.entity_id = $2::uuid
-       order by 1`,
+      `select * from (
+         select k.slug, k.title, k.kind, k.state, k.source, 'about' as via from knowledge k
+          where exists (select 1 from knowledge_links l where l.knowledge_id = k.id and l.rel = 'about'
+                         and (($1::text is not null and l.target_uri = $1)
+                           or ($2::uuid is not null and l.target_entity_id = $2::uuid)
+                           or ($3::uuid is not null and l.target_knowledge_id = $3::uuid)
+                           or ($4::uuid is not null and l.target_task_id = $4::uuid)
+                           or ($5::uuid is not null and l.target_subject_id = $5::uuid)))
+            and ${LIVE_AND_SHARED}
+         union
+         select k.slug, k.title, k.kind, k.state, k.source, 'anchor' from knowledge k
+           join knowledge_entities ke on ke.knowledge_id = k.id
+          where $2::uuid is not null and ke.entity_id = $2::uuid
+            and ${LIVE_AND_SHARED}
+       ) m
+       order by 1 limit ${ABOUT_MEMORIES_MAX}`,
       [uri, anchorId,
         'knowledgeId' in target.target ? target.target.knowledgeId : null,
         'taskId' in target.target ? target.target.taskId : null,
-        'subjectId' in target.target ? target.target.subjectId : null],
+        'subjectId' in target.target ? target.target.subjectId : null,
+        viewer?.userId ?? null, viewer?.agentName ?? null],
     ),
     pool().query(
       `select p.key || '-' || t.number as ref, t.title, t.status, 'external_ref' as via

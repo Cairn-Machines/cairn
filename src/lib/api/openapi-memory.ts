@@ -33,12 +33,14 @@ export const memoryPaths = ({ json, body, okResponse, errorResponse }: OpenapiHe
     get: {
       summary: 'Everything held on one record or anchor',
       description:
-        'Memories linked `about` it or scoped to its anchor, the anchor, tasks whose `external_ref` is the URI or that ' +
-        'those memories link, and subjects. The record\'s live label is not here: the server never calls another system, ' +
+        'Memories linked `about` it or scoped to its anchor, then the knowledge of the projects bound to the anchor ' +
+        '(`via: project`, ranked for the record, capped, each with `projects` and `why`; `knowledge` { projects, total, shown }), ' +
+        'the anchor, tasks whose `external_ref` is the URI or that those memories link, subjects, and the sessions that name it. ' +
+        'The record\'s live label is not here: the server never calls another system, ' +
         'the CLI resolves it with the caller\'s own key, and a cos:// or quarry:// label only when `mayResolveRecords` ' +
         '(a Cairn OS key) is true.',
       parameters: [{ name: 'target', in: 'query', required: true, schema: { type: 'string' } }],
-      responses: { '200': okResponse('{ target, anchor, memories, tasks, subjects, sessions, openIn, mayResolveRecords }.'), '404': errorResponse },
+      responses: { '200': okResponse('{ target, anchor, memories, knowledge, tasks, subjects, sessions, openIn, mayResolveRecords }.'), '404': errorResponse },
     },
   },
   '/memory/forget-about': {
@@ -181,10 +183,13 @@ export const memoryPaths = ({ json, body, okResponse, errorResponse }: OpenapiHe
       summary: "One record's side in Croft",
       description:
         'The same answer as /memory/about for a URL-encoded cos:// address, a short ref (P-12) or an anchor key: memories, tasks, ' +
-        'subjects, the anchor with a `label` (kind and short ref), `openIn` (the Cairn OS console link, null when none is configured) ' +
-        "and `sessions` { count, stubs, results } joined to it. A stub's `request` is null: its words are in Cairn OS.",
+        'subjects, the anchor with a `label` (kind and short ref), `openIn` (the Cairn OS console link, null when none is configured), ' +
+        "the bound projects' knowledge after the record's own memories (`via: project`, at most 12, ranked for the record: what names it, " +
+        "what was learned on its tasks or in its sessions, what shares its words, then kind and age) with `knowledge` { projects, total, shown }, " +
+        "and `sessions` { count, stubs, leftOut, results }: only the sessions that name it (explicit, cos-cli, task); `leftOut` counts " +
+        "those that only ran in a bound project. A stub's `request` is null: its words are in Cairn OS.",
       parameters: [{ name: 'address', in: 'path', required: true, schema: { type: 'string' } }],
-      responses: { '200': okResponse('{ target, anchor, memories, tasks, subjects, sessions, openIn, mayResolveRecords }.'), '404': errorResponse, '409': errorResponse },
+      responses: { '200': okResponse('{ target, anchor, memories, knowledge, tasks, subjects, sessions, openIn, mayResolveRecords }.'), '404': errorResponse, '409': errorResponse },
     },
   },
   '/graph': {

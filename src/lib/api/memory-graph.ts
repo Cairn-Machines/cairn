@@ -30,7 +30,7 @@ export type AroundAnchor = {
   ref: string | null
   alias: string | null
   label: string
-  /** Sessions joined to it (session_anchors), and how many of those are stubs. */
+  /** Sessions that name it (session_anchors, a bound project's alone left out), and how many of those are stubs. */
   sessions: number
   stubs: number
   /** Where its label and state are read: Cairn OS for a cos:// record, null for Croft's own. */
@@ -119,7 +119,7 @@ export const memoryGraph = async (around: string, depth = 1, kinds?: string[]) =
          from entities e
          cross join lateral (
            select count(*)::int as sessions, (count(*) filter (where s.stub))::int as stubs from sessions s
-            where s.id in (select sa.session_id from session_anchors sa where sa.entity_id = e.id)
+            where s.id in (select sa.session_id from session_anchors sa where sa.entity_id = e.id and sa.rule <> 'project')
          ) c
         where e.id = any($1::uuid[])`,
       [[...frontier.anchor]])
@@ -229,13 +229,15 @@ export const memoryGraph = async (around: string, depth = 1, kinds?: string[]) =
         addNode({ id: `t:${r.ref}`, type: 'task', label: r.title }); addEdge(`t:${r.ref}`, `a:${r.key}`, 'about'); next.task.add(r.t_id)
       }
 
-      // The sessions joined to it (session_anchors), most recent first per
-      // rule, named by their strongest rule. Leaves, as under a task.
+      // The sessions that name it (session_anchors, NAMING_JOIN in anchors.ts:
+      // a bound project's sessions alone do not), most recent first per rule,
+      // named by their strongest rule. Leaves, as under a task.
       const { rows: sessions } = await pool().query(
         `with joined as (
            select sa.entity_id, sa.session_id,
                   (array_agg(sa.rule order by array_position($3::text[], sa.rule)))[1] as rule
              from session_anchors sa where sa.entity_id = any($1::uuid[]) group by 1, 2
+           having bool_or(sa.rule <> 'project')
          ),
          ranked as (
            select j.*, row_number() over (partition by j.entity_id, j.rule order by s.started_at desc nulls last, s.id) as n

@@ -307,6 +307,29 @@ describe('cairn about, when the live label cannot be read', () => {
     holdsTheRest(r.stdout)
   })
 
+  it("lists a record's own memories, then its bound projects' knowledge with why, and the sessions left out", async () => {
+    const target = 'P-12'
+    const seen: Seen[] = []
+    const base = await serve({
+      [`GET /api/v1/memory/about?target=${target}`]: {
+        ...about, target: 'cos://cairn/project/12', mayResolveRecords: false,
+        anchor: { key: 'p12', kind: 'project', title: 'p12', ref: 'cos://cairn/project/12', alias: 'P-12', projects: ['CIVIC'], label: 'chantier P-12' },
+        memories: [
+          ...about.memories,
+          { slug: 'deploys-from-tags', title: 'Deploys from tags', kind: 'decision', state: 'active', via: 'project', projects: ['CIVIC'], score: 1.2, why: ['project CIVIC', 'names P-12'] },
+        ],
+        knowledge: { projects: ['CIVIC'], total: 40, shown: 1 },
+        sessions: { count: 1, stubs: 0, leftOut: 200, results: [] },
+      },
+    }, seen)
+    const r = await run(['about', target, '--no-resolve'], base)
+    expect(r.stdout).toContain('csv-dialect  [lesson]  Their importer wants the legacy CSV dialect')
+    expect(r.stdout).toContain('knowledge of CIVIC  1 of 40, ranked for it')
+    expect(r.stdout).toContain('deploys-from-tags  [decision]  Deploys from tags  (names P-12)')
+    expect(r.stdout).toContain('sessions  1; 200 more ran in its projects without naming it, left out')
+    expect(r.stdout.indexOf('csv-dialect')).toBeLessThan(r.stdout.indexOf('knowledge of CIVIC'))
+  })
+
   it('does not pass a stored address that reads as a flag on to another program', async () => {
     const odd = 'cos://-evil/client/7'
     const r = await aboutRun('echo \'{"data":{"label":"Acme"}}\'', [], { target: odd })
