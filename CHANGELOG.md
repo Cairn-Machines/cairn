@@ -24,6 +24,9 @@ out under **Breaking** with what to do about it.
   Sessions are only those that name the record (`explicit`, `cos-cli`, `task`): a session
   that only ran in a bound project is no longer one of its sessions, in `about`, the anchors
   list, the map and Around; `sessions.leftOut` counts them. `cairn about` prints both.
+  The memories about the record itself now pass the same gate as recall (at most 200): live,
+  current and unexpired only, and a person's or an agent's own entry reaches only its owner,
+  never a Cairn OS key, which reads for everyone who governs.
 
 ## [0.28.0] — 2026-12-16
 

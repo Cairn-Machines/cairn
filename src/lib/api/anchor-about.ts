@@ -128,7 +128,8 @@ const boundKnowledge = async (
  * as its kind and short ref, and the record itself is one link away.
  */
 export const anchorAbout = async (actor: Actor, raw: string): Promise<AnchorAbout> => {
-  const about = await aboutTarget(raw)
+  // A Cairn OS key reads for everyone who governs: only what is shared, never its owner's own.
+  const about = await aboutTarget(raw, memorySourceOf(actor) === CAIRN_OS_SOURCE ? null : { userId: actor.userId, agentName: actor.agentName ?? null })
   const uri = about.anchor?.ref ?? (raw.includes('://') ? about.target : null)
   let sessions: AnchorSessions = { count: 0, stubs: 0, leftOut: 0, results: [] }
   let bound: { results: ProjectMemory[]; total: number } = { results: [], total: 0 }

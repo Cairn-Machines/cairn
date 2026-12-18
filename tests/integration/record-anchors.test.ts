@@ -301,6 +301,33 @@ describe("a chantier's side: its bound projects' knowledge, and only the session
     expect((await listAnchors(`cos://${LEDGER}/`)).find((a) => a.alias === 'P-12')?.sessions).toBe(about.sessions.count)
   })
 
+  it("hands out about a record only what is live and shared: a person's own entry reaches that person alone, never a Cairn OS key", async () => {
+    const otherId = randomUUID()
+    await pool().query('insert into app_users (id, email, encrypted_password) values ($1,$2,$3)', [otherId, `ra-own-${otherId}@example.test`, 'not-used'])
+    try {
+      const aboutClient = async (slug: string, title: string) => {
+        const prepared = await prepareMemory(claude, { title, body: 'x', about: [uri('client', 'c4')], projects: [KEY] })
+        return (await createKnowledge(claude, { slug: `${slug}-${suffix}`, title, body: 'x', labels: [], projects: [KEY], entities: [] }, prepared.extras))!
+      }
+      const mine = await aboutClient('own-way', 'Importer runs get a dry run first')
+      const theirs = await aboutClient('their-way', 'Importer runs get a second review')
+      const old = await aboutClient('old-way', 'Importer once read commas')
+      await pool().query('insert into knowledge_people (knowledge_id, user_id) values ($1, $2), ($3, $4)', [mine.id, ownerId, theirs.id, otherId])
+      await pool().query("update knowledge set state = 'archived' where id = $1", [old.id])
+      const slugs = async (actor: Actor) => (await anchorAbout(actor, uri('client', 'c4'))).memories.map((m) => m.slug)
+      const own = await slugs(claude)
+      expect(own).toEqual(expect.arrayContaining([`csv-dialect-${suffix}`, `own-way-${suffix}`]))
+      expect(own).not.toContain(`their-way-${suffix}`)
+      expect(own).not.toContain(`old-way-${suffix}`)
+      const company = await slugs(sync)
+      expect(company).toContain(`csv-dialect-${suffix}`)
+      expect(company.filter((s) => /^(own|their|old)-way-/.test(s))).toEqual([])
+    } finally {
+      await pool().query('delete from knowledge_people where user_id = $1', [otherId])
+      await pool().query('delete from app_users where id = $1', [otherId])
+    }
+  })
+
   it('says no project is bound when none is', async () => {
     const about = await anchorAbout(claude, uri('client', 'c4'))
     expect(about.knowledge).toEqual({ projects: [], total: 0, shown: 0 })
