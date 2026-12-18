@@ -940,7 +940,7 @@ export type AnchorRow = {
   title: string | null
   ref: string | null
   alias: string | null
-  /** Distinct sessions joined to it through session_anchors. */
+  /** Distinct sessions that name it through session_anchors (a bound project's alone left out). */
   sessions: number
   /** The keys of the projects bound to it (project_entities), sorted. */
   projects: string[]
@@ -1044,7 +1044,8 @@ const readJoins = async (): Promise<Joins> => {
     // or a task; sessions and projects counted by group in the same query.
     query<AnchorRow>(
       `with sessions as (
-         select entity_id, count(distinct session_id)::int as n from session_anchors group by entity_id
+         select entity_id, count(distinct session_id)::int as n from session_anchors
+          where rule <> 'project' group by entity_id
        ),
        bound as (
          select pe.entity_id, array_agg(p.key order by p.key) as keys

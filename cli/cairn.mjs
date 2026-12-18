@@ -7588,8 +7588,20 @@ const commands = {
     // Where its words are: the console behind the reader's own gates, or the reader's own CLI.
     if (data.openIn) out.push('  Cairn OS: ' + data.openIn)
     else if (uri && uri.startsWith('cos://')) out.push('  Cairn OS: cairn-os ref show ' + uri)
-    out.push('', data.memories.length ? 'memories' : 'memories: none')
-    for (const m of data.memories) out.push('  ' + m.slug + '  [' + m.kind + (m.state !== 'active' ? ', ' + m.state : '') + ']  ' + m.title)
+    // Its own first; then its bound projects' knowledge, ranked for it, each saying why.
+    const own = data.memories.filter((m) => m.via !== 'project')
+    const bound = data.memories.filter((m) => m.via === 'project')
+    out.push('', own.length ? 'memories' : 'memories: none')
+    for (const m of own) out.push('  ' + m.slug + '  [' + m.kind + (m.state !== 'active' ? ', ' + m.state : '') + ']  ' + m.title)
+    const known = data.knowledge
+    if (known?.projects?.length) {
+      out.push('', 'knowledge of ' + known.projects.join(', ') +
+        (known.total ? '  ' + known.shown + ' of ' + known.total + ', ranked for it' : ': none'))
+      for (const m of bound) {
+        const why = (m.why ?? []).slice(1)
+        out.push('  ' + m.slug + '  [' + m.kind + ']  ' + m.title + (why.length ? '  (' + why.join('; ') + ')' : ''))
+      }
+    }
     if (data.tasks.length) {
       out.push('', 'tasks')
       for (const t of data.tasks) out.push('  ' + t.ref + '  ' + t.status + '  ' + truncate(t.title, 60))
@@ -7599,9 +7611,10 @@ const commands = {
       for (const s of data.subjects) out.push('  ' + s.ref + '  ' + truncate(s.title, 60))
     }
     const sessions = data.sessions
-    if (sessions?.count) {
+    if (sessions?.count || sessions?.leftOut) {
       const shown = sessions.results ?? []
-      out.push('', 'sessions  ' + sessions.count + (sessions.stubs ? ' (' + sessions.stubs + ' company, words in Cairn OS)' : ''))
+      out.push('', 'sessions  ' + sessions.count + (sessions.stubs ? ' (' + sessions.stubs + ' company, words in Cairn OS)' : '') +
+        (sessions.leftOut ? '; ' + sessions.leftOut + ' more ran in its projects without naming it, left out' : ''))
       for (const s of shown) {
         const at = s.startedAt ?? s.endedAt
         const said = s.stub ? '(company session: words in Cairn OS)' : truncate(s.request ?? (s.scheduled ? 'scheduled run' : ''), 70)

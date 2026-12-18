@@ -356,7 +356,8 @@ problem.
   or someone changing the code? `cairn remember|learn --about` a company record with no
   `--project` or `--entity` runs the local `cairn-os learn` and writes nothing here, and the
   server refuses such a fact from any other key. The two stores are joined by `cos://` anchors:
-  `cairn about P-12` lists what is held on a record and the sessions joined to it, with its link
+  `cairn about P-12` lists what is held on a record, its bound projects' knowledge ranked for it,
+  and the sessions that name it (not every session of a bound project), with its link
   in the Cairn OS console (`CAIRN_OS_ORIGIN`); a session about company work (its `CAIRN_ABOUT`
   names a client, lead, member, subject or the organisation) is kept as a stub (times, agent,
   task refs, files), its words in Cairn OS.

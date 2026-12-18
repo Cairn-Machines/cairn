@@ -5,6 +5,7 @@ import { createKnowledge } from '@/lib/api/knowledge'
 import { MemoryRefusal, forgetAbout, prepareMemory, resolveTarget } from '@/lib/api/memory'
 import { companyKnowledge, listAnchors, mergeAnchors, upsertAnchor } from '@/lib/api/anchors'
 import { anchorAbout } from '@/lib/api/anchor-about'
+import { ANCHOR_KNOWLEDGE_MAX } from '@/lib/anchor-knowledge-rank'
 import { listSessions, upsertSession } from '@/lib/api/sessions'
 import { dreamPlan } from '@/lib/api/memory-dream'
 import { sessionUpsert } from '@/schemas/session'
@@ -261,5 +262,48 @@ describe('merge and erasure', () => {
     expect(left.rowCount).toBe(0)
     const kept = await pool().query('select 1 from sessions where external_id = $1', [`late-${suffix}`])
     expect(kept.rowCount).toBe(1)
+  })
+})
+
+describe("a chantier's side: its bound projects' knowledge, and only the sessions that name it", () => {
+  const make = (slug: string, title: string, body: string) =>
+    createKnowledge(claude, { slug: `${slug}-${suffix}`, title, body, labels: [], projects: [KEY], entities: [] })
+
+  it("ranks the bound project's shared knowledge for the record and leaves out what is not shared", async () => {
+    await make('names', 'Chantier deploy order', 'For P-12, migrate before the web image.')
+    await make('near', 'Stale chantier numbers', 'Unrelated: P-120 is another one.')
+    await make('words', 'Release tags drive the deploy pipeline', 'The pipeline deploys from tags only.')
+    const mine = await make('mine', 'Short commits suit me', 'One change per commit.')
+    await pool().query('insert into knowledge_people (knowledge_id, user_id) values ($1, $2)', [mine!.id, ownerId])
+    await record(claude, { externalId: `named-${suffix}`, platformSource: 'claude', project: KEY, cosRefs: ['P-12'], request: 'Deploy pipeline from tags for the chantier' })
+
+    const about = await anchorAbout(claude, 'P-12')
+    const bound = about.memories.filter((m) => m.via === 'project')
+    const of = (slug: string) => bound.find((m) => m.slug === `${slug}-${suffix}`)
+    expect(bound[0]?.slug).toBe(`names-${suffix}`)
+    expect(of('names')).toMatchObject({ projects: [KEY], why: expect.arrayContaining(['names P-12']) })
+    expect(of('near')?.why).not.toContain('names P-12')
+    expect(of('words')?.why.some((w) => w.startsWith('matched '))).toBe(true)
+    // A person's own entry and one about another record are not the chantier's.
+    expect(of('mine')).toBeUndefined()
+    expect(of('csv-dialect')).toBeUndefined()
+    expect(about.knowledge).toEqual({ projects: [KEY], total: bound.length, shown: bound.length })
+    expect(bound.length).toBeLessThanOrEqual(ANCHOR_KNOWLEDGE_MAX)
+  })
+
+  it('lists only the sessions that name the record, and counts the rest of its project as left out', async () => {
+    const about = await anchorAbout(claude, 'P-12')
+    const ids = about.sessions.results.map((s) => s.externalId)
+    expect(ids).toContain(`named-${suffix}`)
+    expect(ids).not.toContain(`proj-${suffix}`)
+    expect(about.sessions.count).toBe(ids.length)
+    expect(about.sessions.leftOut).toBeGreaterThanOrEqual(1)
+    expect((await listAnchors(`cos://${LEDGER}/`)).find((a) => a.alias === 'P-12')?.sessions).toBe(about.sessions.count)
+  })
+
+  it('says no project is bound when none is', async () => {
+    const about = await anchorAbout(claude, uri('client', 'c4'))
+    expect(about.knowledge).toEqual({ projects: [], total: 0, shown: 0 })
+    expect(about.memories.every((m) => m.via !== 'project')).toBe(true)
   })
 })

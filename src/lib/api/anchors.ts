@@ -201,13 +201,21 @@ export type AnchorListRow = {
   tasks: number
 }
 
+/**
+ * A session names a record by its own act: its explicit about, a cairn-os
+ * command on it, or a task anchored to it. Running in a project bound to the
+ * record names nothing: those joins (rule `project`) stay in the table but are
+ * never read or counted as the record's sessions, which they swamped.
+ */
+export const NAMING_JOIN = `sa.rule <> 'project'`
+
 /** The anchors under one address prefix, for Cairn OS's nightly reconcile: references and counts only. */
 export const listAnchors = async (prefix: string, limit = 2000): Promise<AnchorListRow[]> => {
   const { rows } = await pool().query(
     `select e.key, e.ref, e.kind, e.alias,
             coalesce(array(select p.key from project_entities pe join projects p on p.id = pe.project_id
                             where pe.entity_id = e.id order by p.key), '{}') as projects,
-            (select count(distinct sa.session_id) from session_anchors sa where sa.entity_id = e.id)::int as sessions,
+            (select count(distinct sa.session_id) from session_anchors sa where sa.entity_id = e.id and ${NAMING_JOIN})::int as sessions,
             ((select count(*) from knowledge_links l where l.target_entity_id = e.id and l.rel = 'about')
              + (select count(*) from knowledge_entities ke where ke.entity_id = e.id))::int as memories,
             (select count(*) from task_anchors ta where ta.entity_id = e.id)::int as tasks
@@ -291,11 +299,12 @@ export type AnchorSession = {
   taskRefs: string[]
 }
 
-export type AnchorSessions = { count: number; stubs: number; results: AnchorSession[] }
+/** `leftOut`: sessions joined only because they ran in a project bound to the record, which do not name it. */
+export type AnchorSessions = { count: number; stubs: number; leftOut: number; results: AnchorSession[] }
 
 const iso = (value: unknown): string | null => (value ? new Date(value as string).toISOString() : null)
 
-/** The sessions joined to one anchor, newest first, scheduled runs last. */
+/** The sessions that name one anchor, newest first, scheduled runs last. */
 export const anchorSessions = async (entityId: string, limit = 30): Promise<AnchorSessions> => {
   const [list, counts] = await Promise.all([
     pool().query(
@@ -305,15 +314,20 @@ export const anchorSessions = async (entityId: string, limit = 30): Promise<Anch
          from session_anchors sa join sessions s on s.id = sa.session_id
         where sa.entity_id = $1
         group by s.id
+       having bool_or(${NAMING_JOIN})
         order by s.scheduled, coalesce(s.ended_at, s.updated_at) desc nulls last
         limit $2`, [entityId, limit]),
-    pool().query<{ count: number; stubs: number }>(
-      `select count(distinct s.id)::int as count, count(distinct s.id) filter (where s.stub)::int as stubs
+    pool().query<{ count: number; stubs: number; joined: number }>(
+      `select count(distinct s.id) filter (where ${NAMING_JOIN})::int as count,
+              count(distinct s.id) filter (where ${NAMING_JOIN} and s.stub)::int as stubs,
+              count(distinct s.id)::int as joined
          from session_anchors sa join sessions s on s.id = sa.session_id where sa.entity_id = $1`, [entityId]),
   ])
+  const count = counts.rows[0]?.count ?? 0
   return {
-    count: counts.rows[0]?.count ?? 0,
+    count,
     stubs: counts.rows[0]?.stubs ?? 0,
+    leftOut: (counts.rows[0]?.joined ?? 0) - count,
     results: list.rows.map((r) => ({
       id: r.id as string,
       externalId: r.external_id as string,

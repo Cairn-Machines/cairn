@@ -139,7 +139,7 @@ cairn graph <slug|ref|anchor|uri> --depth 2
   A claim of 280 characters or fewer needs no body.
 - **Forwarding:** `remember|learn --about` a company record without `--project`/`--entity` runs
   `cairn-os learn`, writes nothing here, and on failure names the command to run by hand.
-- **`cairn about`**: the anchor by label (`chantier P-12`), its Cairn OS link, its sessions (a company one is a stub).
+- **`cairn about`**: the anchor (`chantier P-12`), Cairn OS link, its projects' knowledge, sessions naming it (stubs).
 - **Sessions:** `session end|checkpoint` take `--about <uri,…>` (or `CAIRN_ABOUT`), `--cos-refs`, `--schedule-key`, `--stub`.
 - **About** takes a URI, an anchor key, a slug or a task ref. URIs: `cos://<ledger>/<kind>/<id>`
   (org, client, lead, project, subject, entry, member, meeting, document), `gh://<owner>/<repo>/issue|pull/<n>`,
