@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import { readAttachment, verifyAttachmentToken } from '@/lib/attachments'
+import { attachmentHeaders, readAttachment, verifyAttachmentToken } from '@/lib/attachments'
 
 export const GET = async (request: Request) => {
   const url = new URL(request.url)
@@ -13,9 +13,7 @@ export const GET = async (request: Request) => {
   }
   try {
     const bytes = await readAttachment(path)
-    const headers = new Headers({ 'cache-control': 'private, max-age=300', 'content-type': mime })
-    if (download) headers.set('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(download)}`)
-    return new NextResponse(bytes, { headers })
+    return new NextResponse(bytes, { headers: attachmentHeaders(mime, download) })
   } catch (error) {
     // Missing is the common case; anything else (a bucket permission, a
     // region, the network) would otherwise be indistinguishable from it.
