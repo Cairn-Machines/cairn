@@ -9,6 +9,14 @@ out under **Breaking** with what to do about it.
 
 ## [Unreleased]
 
+### Security
+
+- **An uploaded file is served sandboxed** (COS-2611). `/api/files` now answers every
+  attachment but a PDF with `Content-Security-Policy: default-src 'none'; … sandbox`. An SVG
+  is an allowed upload and was served inline on the app's own origin, so one opened as a page
+  (a markdown link to `/api/v1/attachments/<id>/content` redirects there) ran its scripts with
+  the viewer's session. Images still preview, downloads are unchanged.
+
 ## [0.28.1] — 2026-12-18
 
 ### Fixed

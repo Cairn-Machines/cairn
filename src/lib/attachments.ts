@@ -115,6 +115,24 @@ export const signUrls = async (storagePath: string, originalName: string, mimeTy
   }
 }
 
+/**
+ * What /api/files serves a file with. The file is served on the app's own
+ * origin, and an SVG opened as a page (a markdown link to
+ * /api/v1/attachments/<id>/content redirects to it) runs its scripts with the
+ * viewer's session: any member or agent key that can upload could act as
+ * whoever opens it. `sandbox` gives the document an opaque origin and no
+ * scripts, so nothing it carries can reach the session. PDFs are left out: a
+ * browser's PDF viewer refuses a sandboxed document, and runs no page script.
+ */
+export const ATTACHMENT_CSP = "default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'; sandbox"
+
+export const attachmentHeaders = (mimeType: string, download: string): Headers => {
+  const headers = new Headers({ 'cache-control': 'private, max-age=300', 'content-type': mimeType })
+  if (mimeType !== 'application/pdf') headers.set('content-security-policy', ATTACHMENT_CSP)
+  if (download) headers.set('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(download)}`)
+  return headers
+}
+
 export const verifyAttachmentToken = (storagePath: string, expires: number, download: string, mimeType: string) => {
   if (!Number.isSafeInteger(expires) || expires < Math.floor(Date.now() / 1000)) return () => false
   const value = `${storagePath}\n${expires}\n${download}\n${mimeType}`
