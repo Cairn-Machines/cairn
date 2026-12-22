@@ -9,6 +9,16 @@ out under **Breaking** with what to do about it.
 
 ## [Unreleased]
 
+### Fixed
+
+- The scheduled `dream` and `memory-review` jobs no longer fail every night on an instance
+  this machine holds no key of theirs for. They pass `--skip-unkeyed`: such an instance is
+  skipped in one line and counts as a success (for the dream, also one whose key the server
+  does not know as maintenance). Run by hand without the flag, both still refuse as before.
+- Re-running `install-cron.mjs` (as `cairn setup --maintenance` does on every upgrade) keeps
+  the environment settings and `--notify` an installed job was given and this run was not,
+  such as `CAIRN_DREAM_MODEL`, instead of dropping them silently.
+
 ## [0.29.0] — 2026-12-22
 
 ### Added

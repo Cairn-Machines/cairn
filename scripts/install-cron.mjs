@@ -247,6 +247,20 @@ const FANS_OUT = (() => {
   }
 })()
 const ALL_INSTANCES = FANS_OUT ? ['--all-instances'] : []
+
+/**
+ * Whether that CLI knows --skip-unkeyed, read the same way: the dream and the
+ * memory review run under keys of their own, and an instance this machine has
+ * no such key for is skipped in one line rather than failing every night.
+ */
+const SKIPS_UNKEYED = (() => {
+  try {
+    return readFileSync(CLI, 'utf8').includes("'skip-unkeyed'")
+  } catch {
+    return true
+  }
+})()
+const SKIP_UNKEYED = SKIPS_UNKEYED ? ['--skip-unkeyed'] : []
 if (!FANS_OUT && existsSync(join(homedir(), '.cairn', 'instances.json'))) {
   console.error(
     `warning: ${CLI} predates --all-instances, so reconcile and vitals will reach one instance only. ` +
@@ -285,7 +299,7 @@ const JOBS = [
     requires: [CLI],
     at: { hour: 3, minute: 30 },
     env: { CAIRN_AGENT: 'maintenance' },
-    command: [CLI, 'dream', ...ALL_INSTANCES],
+    command: [CLI, 'dream', ...ALL_INSTANCES, ...SKIP_UNKEYED],
   },
   {
     name: 'memory-review',
@@ -294,7 +308,7 @@ const JOBS = [
     at: { hour: 4, minute: 30 },
     // Never maintenance: the server refuses the dreamer's own settlements.
     env: { CAIRN_AGENT: 'memory-review', ...REVIEW_SETTINGS },
-    command: [CLI, 'memory', 'verify', ...ALL_INSTANCES, ...(NOTIFY_REVIEW ? ['--notify', NOTIFY_REVIEW] : [])],
+    command: [CLI, 'memory', 'verify', ...ALL_INSTANCES, ...SKIP_UNKEYED, ...(NOTIFY_REVIEW ? ['--notify', NOTIFY_REVIEW] : [])],
   },
   {
     name: 'agent-files',
@@ -732,6 +746,32 @@ const place = (from, to) => {
 if (INSTALL && (SYNC === DEFAULT_SYNC || !existsSync(SYNC))) place(REPO_SYNC, SYNC)
 if (INSTALL && SYNC === DEFAULT_SYNC) place(join(HERE, 'install-cron.mjs'), join(dirname(SYNC), 'install-cron.mjs'))
 
+/**
+ * A re-run keeps what the installed job was given and this run was not: an
+ * environment setting (CAIRN_DREAM_MODEL, set by hand or by an earlier run
+ * with it exported) and the task a job reports to (--notify). `cairn setup`
+ * re-runs this on every upgrade from a shell that has none of them, and each
+ * re-run used to drop them silently. What this run sets wins; PATH is always
+ * this run's. To drop a carried setting, --remove the job, then install it.
+ */
+const CARRIED_FLAGS = ['--notify']
+const installedJob = (name) => (USE_LAUNCHD ? scheduledInLaunchd(name) : scheduledInCron(name))
+const withInstalled = (job) => {
+  const before = installedJob(job.name)
+  if (!before) return job
+  const carried = Object.entries(before.environment)
+    .filter(([name, value]) => name !== 'PATH' && !(name in job.env) && value !== '' && !UNSAFE_ENV_VALUE.test(value))
+  const command = [...job.command]
+  for (const flag of CARRIED_FLAGS) {
+    const at = before.command.indexOf(flag)
+    const value = at === -1 ? undefined : before.command[at + 1]
+    if (!command.includes(flag) && value && !value.startsWith('--') && !UNSAFE_ENV_VALUE.test(value)) command.push(flag, value)
+  }
+  const kept = [...carried.map(([name]) => name), ...CARRIED_FLAGS.filter((flag) => command.includes(flag) && !job.command.includes(flag))]
+  if (kept.length) console.error(`# ${job.name}: kept from the installed job: ${kept.join(', ')}`)
+  return { ...job, env: { ...Object.fromEntries(carried), ...job.env }, command }
+}
+
 const applicable = JOBS.filter((job) => {
   if (only && !only.includes(job.name)) return false
   // An empty requirement is one the environment never named — a job that was
@@ -748,7 +788,7 @@ const applicable = JOBS.filter((job) => {
     return false
   }
   return true
-})
+}).map(withInstalled)
 
 const block = [BEGIN, ...applicable.flatMap((job) => [`# ${job.name}: ${job.why}`, cronLine(job)]), END]
 

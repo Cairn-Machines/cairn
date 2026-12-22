@@ -1384,6 +1384,12 @@ and without disturbing anything else in the crontab — it backs the whole thing
 regardless. On macOS each job is its own agent, torn down before being rewritten, because
 launchd does not notice a plist that changed underneath a loaded agent.
 
+A re-run keeps what an installed job was given and this run was not: an environment
+setting such as `CAIRN_DREAM_MODEL`, set by hand or exported on an earlier run, and the task
+a job reports to (`--notify`). It says so on stderr (`# dream: kept from the installed job:
+CAIRN_DREAM_MODEL`). What this run sets wins, and `PATH` is always this run's. To drop a
+carried setting, `--remove` the job, then install it again.
+
 Any job whose prerequisites are missing on that machine is skipped rather than installed
 broken, and `--install` places the maintenance script itself if it is not there yet.
 
@@ -1406,8 +1412,8 @@ places reports the same findings twice.
 | `vitals` (daily) | Asks whether the memory is still being written and read, and reports **only** when something looks wrong. Once per instance on a machine with several |
 | `agent-files` (hourly on Linux, and on every deploy; on macOS every 15 minutes and at load) | Repairs the skill, CLI and hooks wherever a runtime is reading a stale copy, from the release the instance reports (`--source release`) or a checkout `cairn setup` was run from |
 | `openclaw-sessions` (30 min) | OpenClaw has no session-end event, so its transcripts are swept instead of waiting to be handed over |
-| `dream` (03:30) | The memory's nightly pass for yesterday under the `maintenance` key: episodes, links and proposals within caps, then retention. A small model reads the server's plan with no tools (`CAIRN_DREAM_MODEL`, default Haiku); with none, rules that only propose. `cairn dream --dry-run` prints the night without applying it. Once per instance on a machine with several |
-| `memory-review` (04:30) | An hour after the dream, `cairn memory verify` under the `memory-review` key, never `maintenance` (the server refuses the dreamer's own settlements). A headless agent (`claude -p`, or `CAIRN_REVIEW_CLI`; model `CAIRN_REVIEW_MODEL`, default Sonnet) gets up to 40 open proposals as data, in `dontAsk` mode with none of the user's settings: it may read the checkouts this instance's projects are mapped to (`cairn map`), fetched first (remote refs only) so it reads the default branch as fetched rather than a stale tree, the logs directory and `CAIRN_REVIEW_DIRS`, run `git -C <checkout> log\|show\|blame`, the read verbs of `cairn` and `cairn-os`, `cairn learn` and `cairn memory accept\|reject`, and nothing else. What it could not check is noted once on `CAIRN_NOTIFY_MEMORY_REVIEW`. `cairn memory verify --dry-run` runs the checks and writes nothing. Once per instance on a machine with several |
+| `dream` (03:30) | The memory's nightly pass for yesterday under the `maintenance` key: episodes, links and proposals within caps, then retention. A small model reads the server's plan with no tools (`CAIRN_DREAM_MODEL`, default Haiku); with none, rules that only propose. `cairn dream --dry-run` prints the night without applying it. Once per instance on a machine with several; with `--skip-unkeyed`, which the job passes, an instance with no maintenance key here, or one the server does not know as maintenance, is skipped in one line, exit 0 |
+| `memory-review` (04:30) | An hour after the dream, `cairn memory verify` under the `memory-review` key, never `maintenance` (the server refuses the dreamer's own settlements). A headless agent (`claude -p`, or `CAIRN_REVIEW_CLI`; model `CAIRN_REVIEW_MODEL`, default Sonnet) gets up to 40 open proposals as data, in `dontAsk` mode with none of the user's settings: it may read the checkouts this instance's projects are mapped to (`cairn map`), fetched first (remote refs only) so it reads the default branch as fetched rather than a stale tree, the logs directory and `CAIRN_REVIEW_DIRS`, run `git -C <checkout> log\|show\|blame`, the read verbs of `cairn` and `cairn-os`, `cairn learn` and `cairn memory accept\|reject`, and nothing else. What it could not check is noted once on `CAIRN_NOTIFY_MEMORY_REVIEW`. `cairn memory verify --dry-run` runs the checks and writes nothing. Once per instance on a machine with several; an instance with no `memory-review` key here is skipped in one line, exit 0 (`--skip-unkeyed`, which the job passes) |
 
 Host-specific paths come from the environment, because a machine's layout does not belong
 in this repository: `CAIRN_CLI_PATH`, `CAIRN_NODE_PATH`, `CAIRN_LOG_DIR`,

@@ -43,7 +43,7 @@ const OPEN = [
 ]
 
 /** GET proposals answers `lists` in turn (the last one again after that). */
-const serve = (lists: unknown[][], seen: Seen[]) =>
+const serve = (lists: unknown[][], seen: Seen[], { forbidDream = false } = {}) =>
   new Promise<string>((resolve) => {
     let calls = 0
     const server = createServer((req, res) => {
@@ -54,6 +54,11 @@ const serve = (lists: unknown[][], seen: Seen[]) =>
         if (raw) try { entry.body = JSON.parse(raw) } catch { /* not json */ }
         seen.push(entry)
         let data: unknown = null
+        if (forbidDream && req.url?.startsWith('/api/v1/memory/dream/plan')) {
+          res.writeHead(403, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ success: false, error: 'The dream runs under the maintenance key only.', code: 'forbidden' }))
+          return
+        }
         if (req.method === 'GET' && req.url === '/api/v1/memory/proposals') {
           const results = lists[Math.min(calls, lists.length - 1)]!
           calls += 1
@@ -293,5 +298,137 @@ describe('the memory-review job', () => {
     expect(line).toContain("CAIRN_REVIEW_MODEL='opus'")
     expect(line).not.toContain('maintenance')
     expect(line).toContain("'memory' 'verify' '--all-instances' '--notify' 'croft:CAIRN-1'")
+  })
+})
+
+describe('--skip-unkeyed, what the schedule passes', () => {
+  it('skips the review in one line, exit 0, where this instance has no memory-review key', async () => {
+    const seen: Seen[] = []
+    const base = await serve([OPEN], seen)
+    const m = await machine(base, 'CAIRN_API_KEY_CLAUDE_CODE=k-claude')
+    const r = await run(['memory', 'verify', '--skip-unkeyed'], m.home, { ...reviewEnv(m), ...(await withShim(m)) })
+    expect(r.code).toBe(0)
+    expect(r.stdout).toMatch(/^skipped: no CAIRN_API_KEY_MEMORY_REVIEW in ~\/\.cairn\/env/)
+    expect(seen).toEqual([])
+    expect(existsSync(m.record)).toBe(false)
+  })
+
+  it('still refuses the maintenance key, which is a mistake and not a missing key', async () => {
+    const seen: Seen[] = []
+    const base = await serve([OPEN], seen)
+    const m = await machine(base, 'CAIRN_API_KEY_MAINTENANCE=k-maint')
+    const r = await run(['memory', 'verify', '--skip-unkeyed'], m.home, { CAIRN_AGENT: 'maintenance' })
+    expect(r.code).toBe(3)
+  })
+
+  it('skips the dream where there is no key at all, and where the server knows the key as something else', async () => {
+    const seen: Seen[] = []
+    const base = await serve([OPEN], seen, { forbidDream: true })
+    const none = await machine(base, 'CAIRN_API_KEY_CLAUDE_CODE=k-claude')
+    const bare = await run(['dream', '--skip-unkeyed'], none.home, { CAIRN_AGENT: 'maintenance' })
+    expect(bare.code).toBe(0)
+    expect(bare.stdout).toContain('skipped: no CAIRN_API_KEY_MAINTENANCE')
+    expect(seen).toEqual([])
+
+    const wrong = await machine(base, 'CAIRN_API_KEY_MAINTENANCE=k-not-really')
+    const skipped = await run(['dream', '--skip-unkeyed'], wrong.home, { CAIRN_AGENT: 'maintenance' })
+    expect(skipped.code).toBe(0)
+    expect(skipped.stdout).toContain("is not this instance's maintenance key (The dream runs under the maintenance key only.)")
+    // Asked for by hand, without the flag, the same refusal is still an error.
+    const asked = await run(['dream'], wrong.home, { CAIRN_AGENT: 'maintenance' })
+    expect(asked.code).toBe(1)
+    expect(asked.stderr).toContain('The dream runs under the maintenance key only.')
+  })
+
+  it('is refused for a job that does not run under a key of its own', async () => {
+    const m = await machine('http://127.0.0.1:9')
+    await writeFile(join(m.home, '.cairn', 'instances.json'), JSON.stringify({ version: 1, instances: { one: { url: 'http://127.0.0.1:9' } } }))
+    const r = await run(['reconcile', '--all-instances', '--skip-unkeyed'], m.home, { CAIRN_AGENT: 'maintenance' })
+    expect(r.code).toBe(1)
+    expect(r.stderr).toContain('--skip-unkeyed is for dream and memory verify')
+  })
+})
+
+describe('install-cron keeps what the installed job was given', () => {
+  const machineFor = async () => {
+    const dir = await temp('cairn-carry-')
+    const cli = join(dir, 'cairn')
+    await writeFile(cli, "#!/usr/bin/env node\nconsole.log('all-instances', 'skip-unkeyed')\n".replace("'skip-unkeyed'", "\"'skip-unkeyed'\""))
+    const bin = join(dir, 'bin')
+    await mkdir(bin)
+    const crontab = join(dir, 'crontab.txt')
+    await writeFile(join(bin, 'crontab'), '#!/bin/sh\nif [ "$1" = "-l" ]; then cat "$FAKE_CRONTAB"; else cat > "$FAKE_CRONTAB"; fi\n', { mode: 0o755 })
+    return { dir, cli, bin, crontab }
+  }
+  const installer = (args: string[], env: NodeJS.ProcessEnv) => new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+    const child = spawn('node', ['scripts/install-cron.mjs', ...args], { env })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (c: Buffer) => { stdout += c.toString() })
+    child.stderr.on('data', (c: Buffer) => { stderr += c.toString() })
+    child.on('error', reject)
+    child.on('close', (code) => resolve({ code, stdout, stderr }))
+  })
+
+  it('carries CAIRN_DREAM_MODEL and a --notify across a re-run of a LaunchAgent, this run winning', async () => {
+    const m = await machineFor()
+    const agents = join(m.dir, 'Library', 'LaunchAgents')
+    await mkdir(agents, { recursive: true })
+    const agent = (label: string, args: string[], env: Record<string, string>) => `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+\t<key>EnvironmentVariables</key>
+\t<dict>
+${Object.entries(env).map(([k, v]) => `\t\t<key>${k}</key>\n\t\t<string>${v}</string>`).join('\n')}
+\t</dict>
+\t<key>Label</key>
+\t<string>${label}</string>
+\t<key>ProgramArguments</key>
+\t<array>
+${args.map((a) => `\t\t<string>${a}</string>`).join('\n')}
+\t</array>
+</dict>
+</plist>
+`
+    await writeFile(join(agents, 'com.cairn.dream.plist'), agent('com.cairn.dream', [m.cli, 'dream', '--all-instances'],
+      { CAIRN_AGENT: 'maintenance', CAIRN_DREAM_MODEL: 'claude-sonnet-5-5', PATH: '/old/bin' }))
+    await writeFile(join(agents, 'com.cairn.memory-review.plist'), agent('com.cairn.memory-review', [m.cli, 'memory', 'verify', '--all-instances', '--notify', 'croft:CAIRN-467'],
+      { CAIRN_AGENT: 'memory-review', CAIRN_REVIEW_MODEL: 'sonnet' }))
+    const r = await installer(['--launchd', '--only', 'dream,memory-review'], {
+      ...cleanEnv(), HOME: m.dir, CAIRN_CLI_PATH: m.cli, CAIRN_LOG_DIR: m.dir, CAIRN_REVIEW_MODEL: 'opus',
+    })
+    expect(r.code).toBe(0)
+    const [dream, review] = r.stdout.split('# memory-review:')
+    expect(dream).toContain('<key>CAIRN_DREAM_MODEL</key><string>claude-sonnet-5-5</string>')
+    expect(dream).not.toContain('/old/bin')
+    expect(dream).toContain('<string>--skip-unkeyed</string>')
+    expect(review).toContain('<string>--notify</string>')
+    expect(review).toContain('<string>croft:CAIRN-467</string>')
+    expect(review).toContain('<key>CAIRN_REVIEW_MODEL</key><string>opus</string>')
+    expect(r.stderr).toContain('# dream: kept from the installed job: CAIRN_DREAM_MODEL')
+  })
+
+  it('carries them across a crontab re-run too, and nothing once the job is removed', async () => {
+    const m = await machineFor()
+    const source = await readFile('scripts/install-cron.mjs', 'utf8')
+    const begin = /^const BEGIN = '(.*)'$/m.exec(source)![1]!
+    const end = /^const END = '(.*)'$/m.exec(source)![1]!
+    await writeFile(m.crontab, [
+      '17 3 * * * /usr/bin/someone-elses-backup',
+      begin,
+      '# dream: the nightly dream',
+      `30 3 * * * CAIRN_AGENT='maintenance' CAIRN_DREAM_MODEL='claude-sonnet-5-5' '${m.cli}' 'dream' '--all-instances' >> '/tmp/x.log' 2>&1`,
+      end,
+      '',
+    ].join('\n'))
+    const env = { ...cleanEnv(), HOME: m.dir, PATH: `${m.bin}:${process.env.PATH}`, FAKE_CRONTAB: m.crontab, CAIRN_CLI_PATH: m.cli, CAIRN_LOG_DIR: m.dir }
+    expect((await installer(['--cron', '--install', '--only', 'dream'], env)).code).toBe(0)
+    const after = await readFile(m.crontab, 'utf8')
+    expect(after).toContain("CAIRN_DREAM_MODEL='claude-sonnet-5-5'")
+    expect(after).toContain("'dream' '--all-instances' '--skip-unkeyed'")
+    expect(after).toContain('someone-elses-backup')
+    await installer(['--cron', '--remove', '--only', 'dream'], env)
+    await installer(['--cron', '--install', '--only', 'dream'], env)
+    expect(await readFile(m.crontab, 'utf8')).not.toContain('CAIRN_DREAM_MODEL')
   })
 })

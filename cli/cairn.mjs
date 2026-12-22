@@ -1244,7 +1244,7 @@ const KNOWN_FLAGS = new Set([
   'no-skill', 'no-start', 'notify', 'older',
   'orphans', 'output', 'override-claim', 'owner', 'parent', 'person', 'platform', 'position', 'pretty', 'priority', 'project',
   'reason', 'rel', 'related', 'remote', 'repo', 'request', 'resolution', 'run', 'run-url', 'runner', 'runtimes', 'scheduled', 'scope', 'seat',
-  'schedule-key', 'session', 'show-toplevel', 'slug', 'source', 'stage', 'start', 'started', 'state', 'states', 'status', 'stub', 'subject', 'summary',
+  'schedule-key', 'session', 'show-toplevel', 'skip-unkeyed', 'slug', 'source', 'stage', 'start', 'started', 'state', 'states', 'status', 'stub', 'subject', 'summary',
   'superseded', 'superseded-by', 'sweep', 'tag', 'task', 'tasks', 'title', 'to', 'tool-calls',
   'type', 'undo', 'unused', 'unverify', 'url', 'verified', 'version',
 ])
@@ -3604,6 +3604,9 @@ const HELP = `cairn — agent-first task tracker and shared memory
                                    what holds and rejects each with its evidence; what it
                                    cannot check stays open, one line each on <ref>
     cairn dream [--day D] [--dry-run] [--no-model]  the nightly pass, as maintenance
+    cairn dream|memory verify --skip-unkeyed   an instance with no key for the job (or, for
+                                   the dream, one the server does not know as maintenance)
+                                   is skipped in one line, exit 0: what the schedule passes
     cairn graph <slug|ref|anchor|uri> [--depth 1-3]  its neighbourhood, nodes and edges
     cairn know [<slug>|<query>]    read it back, or list what applies here
     cairn know --gaps              where the memory has holes
@@ -5535,6 +5538,21 @@ const runReviewAgent = ({ context, proposals, checkouts, dry }) => {
  */
 const REVIEW_LEFT_PATH = () => join(MUTABLE_DIR, 'memory-review-left.json')
 
+/**
+ * `--skip-unkeyed`, which the scheduled dream and memory review pass: an
+ * instance this machine holds no key of the job's own for is said in one line
+ * and skipped, exit 0. A machine connected to several instances needs not pair
+ * every job's key on every one, and a nightly exit 3 on the one that has none
+ * buries the failures that mean something.
+ */
+const skipUnkeyed = (why) => {
+  if (!flags['skip-unkeyed']) return false
+  // What the run would have read is moot once it does not run.
+  for (const flag of Object.keys(typedFlags)) readFlags.add(flag)
+  process.stdout.write(`skipped: ${why}\n`)
+  return true
+}
+
 const reviewProposals = async () => {
   if (process.env.CAIRN_REVIEWER) die('cairn memory verify does not run inside a review')
   const dry = Boolean(flags['dry-run'])
@@ -5542,6 +5560,7 @@ const reviewProposals = async () => {
     die('cairn memory verify runs under a key of its own, never maintenance: CAIRN_AGENT=memory-review ' +
       '(`cairn setup --maintenance` pairs it)', 3)
   }
+  if (!OWN_KEY && !process.env.CAIRN_API_KEY && skipUnkeyed(`no ${keyNameFor(AGENT)} in ${ENV_LABEL}, so the memory review does not run here`)) return
   if (!OWN_KEY || KEY !== OWN_KEY) {
     die(`cairn memory verify needs ${keyNameFor(AGENT)} in ${ENV_LABEL}: it settles under its own key, never a borrowed one`, 3)
   }
@@ -8000,7 +8019,15 @@ const commands = {
   async dream() {
     if (process.env.CAIRN_DREAMER) die('cairn dream does not run inside a dream')
     const day = valueFlag('day', ': YYYY-MM-DD') ?? yesterday()
-    const plan = await request('GET', '/api/v1/memory/dream/plan?' + new URLSearchParams({ day }))
+    if (!KEY && skipUnkeyed(`no ${keyNameFor(AGENT || 'maintenance')} in ${ENV_LABEL}, so the dream does not run here`)) return
+    // A key under that name the server does not know as maintenance is the
+    // same thing for a schedule: this instance has no dreamer here.
+    const plan = await request('GET', '/api/v1/memory/dream/plan?' + new URLSearchParams({ day }), undefined, {
+      onError: (payload) => (payload?.code === 'forbidden' &&
+        skipUnkeyed(`${OWN_KEY ? keyNameFor(AGENT) : 'the key'} in ${ENV_LABEL} is not this instance's maintenance key (${payload.error}), so the dream does not run here`)
+        ? null : undefined),
+    })
+    if (plan === null) return
     if (plan.alreadyDreamed && !flags['dry-run']) {
       return process.stdout.write('already dreamed ' + day + '\n')
     }
@@ -9201,6 +9228,7 @@ if (flags['all-instances']) {
     die(`--all-instances is for ${[...FANS_OUT, 'memory verify'].join(' and ')}, the commands about an instance rather than a directory`)
   }
   if (flags.instance) die('--all-instances and --instance contradict each other; give one')
+  if (flags['skip-unkeyed'] && command !== 'dream' && !REVIEWING) die('--skip-unkeyed is for dream and memory verify, the jobs that run under a key of their own')
   if (INSTANCES && !INSTANCES.error) {
     const names = Object.keys(INSTANCES.instances)
     const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !['CAIRN_API_KEY', 'CAIRN_BASE_URL', 'CAIRN_INSTANCE'].includes(k)))
