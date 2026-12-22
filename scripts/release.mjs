@@ -116,8 +116,11 @@ execFileSync('git', ['commit', '-m', `chore(release): ${version}`])
 execFileSync('git', ['tag', '-a', `v${version}`, '--cleanup=verbatim', '-F', '-'], { input: tagMessage })
 
 process.stdout.write(
-  `\ncommitted and tagged v${version}. Not pushed — review, then:\n` +
-    `  git push origin main && git push origin v${version}\n` +
+  `\ncommitted and tagged v${version}. Not pushed — review, then land it through a pull request (main takes no direct push):\n` +
+    `  git push origin HEAD:refs/heads/release/${version}\n` +
+    `  gh pr create --base main --head release/${version} --title 'chore(release): ${version}' --body 'Release ${version}.'\n` +
+    `  gh pr merge release/${version} --merge --delete-branch   # a merge commit keeps the tagged commit on main\n` +
+    `  git push origin v${version}\n` +
     `  git tag -l v${version} --format='%(contents:body)' | gh release create v${version} --title v${version} --notes-file -\n` +
     `Publishing the release moves \`production\` to v${version} (the production workflow), which downstream mirrors follow.\n`,
 )
