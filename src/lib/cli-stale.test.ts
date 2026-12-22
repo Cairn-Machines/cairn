@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 
 /**
  * A stale CLI used to confess only to `cairn --version`, which is the one
@@ -139,6 +139,11 @@ describe('a CLI that is the right release and the wrong file', () => {
 describe('the command the warning names', () => {
   const release = () => JSON.parse(readFileSync('package.json', 'utf8')).version as string
   const drifted = '0123456789abcdef'
+  // A host that runs the server's root job (/opt/cairn-maintenance, such as a CI
+  // runner on the deploy host) is told that job's command first, whatever HOME holds.
+  const perHost = existsSync('/opt/cairn-maintenance/install-cron.mjs')
+    ? '/opt/cairn-maintenance/install-cron.mjs --run agent-files'
+    : 'sync-agent-files.mjs --source release'
 
   const managedCopy = async (home: string) => {
     await mkdir(join(home, '.local/bin'), { recursive: true })
@@ -167,7 +172,7 @@ describe('the command the warning names', () => {
 
   it('names the per-host command for a managed copy', async () => {
     const { stderr, stdout } = await runCli(await serve(release(), drifted), managedCopy)
-    expect(stderr).toContain('sync-agent-files.mjs --source release')
+    expect(stderr).toContain(perHost)
     expect(stderr).not.toContain('not one the agent-files job updates')
     expect(stdout).not.toContain('sync-agent-files')
   })
@@ -179,7 +184,7 @@ describe('the command the warning names', () => {
       await symlink(managed, link)
       return link
     })
-    expect(stderr).toContain('sync-agent-files.mjs --source release')
+    expect(stderr).toContain(perHost)
   })
 
   it('stays silent on the same release and file whatever the build says', async () => {
