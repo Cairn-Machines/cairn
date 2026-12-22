@@ -9,6 +9,22 @@ out under **Breaking** with what to do about it.
 
 ## [Unreleased]
 
+### Added
+
+- **A nightly memory review settles the dream's proposals** (CAIRN-466). The dream writes up to
+  40 proposals a night and an agent could only reject a promotion, so every one waited for a
+  person. A new `memory-review` job (04:30, installed by `cairn setup --maintenance`) runs
+  `cairn memory verify --all-instances` under a `memory-review` key of its own, never
+  `maintenance`. It hands the open proposals, as data, to a headless agent (`claude -p`,
+  `dontAsk`, none of the user's settings) that may only read the mapped checkouts and the logs,
+  run `git -C <checkout> log|show|blame` and the read verbs of `cairn` and `cairn-os`, and
+  `cairn learn` / `cairn memory accept|reject`. It verifies each proposal from those sources,
+  learns what holds in its own words with its source, and rejects each with its evidence or as
+  a duplicate; the server's caps still hold (60 rejects a day). What it cannot check stays open
+  and is noted once, one line each, on `CAIRN_NOTIFY_MEMORY_REVIEW`. `--dry-run` checks and
+  writes nothing. `cairn setup --maintenance` now also pairs the `memory-review` key, an
+  ordinary one approved with your agents'.
+
 ## [0.28.2] — 2026-12-21
 
 ### Security

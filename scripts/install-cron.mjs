@@ -11,8 +11,9 @@
  *   node scripts/install-cron.mjs --remove   # take it out again
  *   node scripts/install-cron.mjs --run agent-files   # run that job now
  *
- * `cairn setup` runs this with `--only agent-files` (plus reconcile and vitals
- * under `--maintenance`); the rest, like openclaw-sessions, are installed here.
+ * `cairn setup` runs this with `--only agent-files` (plus reconcile, vitals,
+ * dream and memory-review under `--maintenance`); the rest, like
+ * openclaw-sessions, are installed here.
  * It adds `--source <checkout>` when it was itself run from one
  * (CAIRN_SETUP_SOURCE), and `--runtimes` when it was given them.
  *
@@ -208,6 +209,21 @@ for (const [name, value] of Object.entries(SUMMARY_SETTINGS)) rejectUnsafeEnvVal
 /** Tasks the jobs report into. Empty disables reporting for that job. */
 const NOTIFY_FILES = env('CAIRN_NOTIFY_FILES', '')
 const NOTIFY_VITALS = env('CAIRN_NOTIFY_VITALS', '')
+/** The standing task the memory review notes what it could not check on. */
+const NOTIFY_REVIEW = env('CAIRN_NOTIFY_MEMORY_REVIEW', '')
+rejectUnsafeEnvValue('CAIRN_NOTIFY_MEMORY_REVIEW', NOTIFY_REVIEW)
+
+/**
+ * The memory review's agent: its model, the command that runs it, extra
+ * directories it may read and how long it may take, carried into the job as
+ * given. A LaunchAgent or a crontab starts with almost no environment.
+ */
+const REVIEW_SETTINGS = Object.fromEntries(
+  ['CAIRN_REVIEW_MODEL', 'CAIRN_REVIEW_CLI', 'CAIRN_REVIEW_DIRS', 'CAIRN_REVIEW_TIMEOUT_MS']
+    .map((name) => [name, env(name, '')])
+    .filter(([, value]) => value),
+)
+for (const [name, value] of Object.entries(REVIEW_SETTINGS)) rejectUnsafeEnvValue(name, value)
 
 /** Extra copies outside this user's home, as `artefact=path`, comma separated. */
 const ALSO = env('CAIRN_SYNC_ALSO', '')
@@ -270,6 +286,15 @@ const JOBS = [
     at: { hour: 3, minute: 30 },
     env: { CAIRN_AGENT: 'maintenance' },
     command: [CLI, 'dream', ...ALL_INSTANCES],
+  },
+  {
+    name: 'memory-review',
+    why: "Checks the dream's proposals an hour after it, under a key of its own: learns what holds, rejects each with its evidence.",
+    requires: [CLI],
+    at: { hour: 4, minute: 30 },
+    // Never maintenance: the server refuses the dreamer's own settlements.
+    env: { CAIRN_AGENT: 'memory-review', ...REVIEW_SETTINGS },
+    command: [CLI, 'memory', 'verify', ...ALL_INSTANCES, ...(NOTIFY_REVIEW ? ['--notify', NOTIFY_REVIEW] : [])],
   },
   {
     name: 'agent-files',
