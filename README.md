@@ -399,6 +399,13 @@ problem.
   contradiction. It decides nothing, and applies only what its plan offered. Another agent may
   accept merges, 20 a day, never the dreamer; a promotion, a contradiction or retiring a
   person's entry needs a person (`cairn memory review`, `/knowledge/proposals`).
+- **The memory review** (nightly at 04:30, below) is that other agent: `cairn memory verify`
+  under a `memory-review` key of its own hands the open proposals to a headless agent, which
+  checks each against the code, its git history, the logs and the ledger (never the proposal's
+  own words), learns what holds in its own words with its source, and rejects each proposal
+  with its evidence or as a duplicate (60 rejects a day for all agents). A promotion is never
+  accepted, only learned again from a primary source. What it cannot check stays open for a
+  person, one line each on the task `--notify` names, once.
   Retention: proposals 30 days, day episodes 180 days then folded into their month, search
   text 180 days, reads 365 days.
 - **`/knowledge/graph?around=<slug|ref|anchor|uri>`** draws one thing's neighbourhood, and
@@ -801,7 +808,7 @@ never detected: `hermes` on PATH gets a line saying how to add it
 | cli | `cairn` | `~/.local/bin/cairn` | — | `rm ~/.local/bin/cairn` |
 | skill | the Cairn skill, per runtime set up | `~/.claude/skills/cairn`, `~/.agents/skills/cairn`, `$CLAWD_HOME/skills/cairn` | `--no-skill` | `rm -r` the folder |
 | hooks | tagged hook entries, per runtime set up; the Herdr pane-title plugin when `herdr` is on PATH | `~/.claude/settings.json`, `~/.codex/hooks.json`, OpenClaw's hook link, `hermes config` if named; `~/.cairn/hooks` | `--no-hooks`, `--no-herdr` | delete the entries naming `~/.cairn/hooks`; `herdr plugin unlink cairn.pane-title` |
-| jobs | `agent-files` (below); `reconcile`, `vitals` and `dream` with `--maintenance`; `openclaw-sessions` with OpenClaw | a LaunchAgent on macOS, root's or your crontab on Linux | `--no-jobs` | `node ~/.cairn/releases/<version>/scripts/install-cron.mjs --remove --only agent-files` |
+| jobs | `agent-files` (below); `reconcile`, `vitals`, `dream` and `memory-review` with `--maintenance`; `openclaw-sessions` with OpenClaw | a LaunchAgent on macOS, root's or your crontab on Linux | `--no-jobs` | `node ~/.cairn/releases/<version>/scripts/install-cron.mjs --remove --only agent-files` |
 
 Setup places **the release your instances serve**, not the release of the CLI running it: when
 a server is ahead of this CLI, it downloads that release and continues with its CLI. It also
@@ -885,7 +892,7 @@ an administrator can also revoke it on **Users**. Unapproved, the request expire
 | `--name <instance-name>` | names the instance when this `--url` is a second (or later) one on the machine (default: derived from the url, `cairn.acme.io` → `acme`). A first instance needs no name |
 | `--runtimes a,b` | which agent runtimes to pair and install for (default: detected — `~/.claude`, `~/.codex`, and OpenClaw where this account runs its gateway). Detected or named, only these get keys, hooks and the job's skill copies. Hermes Agent is never detected: name it (`--runtimes claude-code,hermes`) to pair its key and wire its `pre_llm_call` hook |
 | `--no-skill` / `--no-hooks` / `--no-jobs` / `--no-herdr` | skip that step (`--no-herdr`: the Herdr pane-title plugin). Without `--maintenance` the only jobs are `agent-files` and, when OpenClaw is among the runtimes and its sessions directory can be found, `openclaw-sessions` — otherwise it prints which `CAIRN_OPENCLAW_SESSIONS` to set and [the manual command](#scheduled-maintenance--optional) |
-| `--maintenance` | also install `reconcile` and `vitals`, and pair a `maintenance` key for them — separately, because only an administrator can approve one: it releases anyone's claims |
+| `--maintenance` | also install `reconcile`, `vitals`, `dream` and `memory-review`, and pair a `maintenance` key for the first three — separately, because only an administrator can approve one: it releases anyone's claims — and a `memory-review` key, an ordinary one, approved with your agents' |
 | `--dry-run` | print the plan, change nothing |
 
 Where a server predates pairing (`/api/v1/connect` answers 404), `cairn setup`
@@ -1354,7 +1361,7 @@ never install one because a plausible directory exists.
 Cairn works with none of these. They are the difference between a tracker that notices its
 own problems and one that waits to be asked, and each is independent: install none, some,
 or all. [`cairn setup`](#connect-a-machine) installs `agent-files`, and `reconcile`,
-`vitals` and `dream` too with `--maintenance`; the installer below is for the rest, or for doing it by
+`vitals`, `dream` and `memory-review` too with `--maintenance`; the installer below is for the rest, or for doing it by
 hand.
 
 ```bash
@@ -1400,6 +1407,7 @@ places reports the same findings twice.
 | `agent-files` (hourly on Linux, and on every deploy; on macOS every 15 minutes and at load) | Repairs the skill, CLI and hooks wherever a runtime is reading a stale copy, from the release the instance reports (`--source release`) or a checkout `cairn setup` was run from |
 | `openclaw-sessions` (30 min) | OpenClaw has no session-end event, so its transcripts are swept instead of waiting to be handed over |
 | `dream` (03:30) | The memory's nightly pass for yesterday under the `maintenance` key: episodes, links and proposals within caps, then retention. A small model reads the server's plan with no tools (`CAIRN_DREAM_MODEL`, default Haiku); with none, rules that only propose. `cairn dream --dry-run` prints the night without applying it. Once per instance on a machine with several |
+| `memory-review` (04:30) | An hour after the dream, `cairn memory verify` under the `memory-review` key, never `maintenance` (the server refuses the dreamer's own settlements). A headless agent (`claude -p`, or `CAIRN_REVIEW_CLI`; model `CAIRN_REVIEW_MODEL`, default Sonnet) gets up to 40 open proposals as data, in `dontAsk` mode with none of the user's settings: it may read the checkouts this instance's projects are mapped to (`cairn map`), fetched first (remote refs only) so it reads the default branch as fetched rather than a stale tree, the logs directory and `CAIRN_REVIEW_DIRS`, run `git -C <checkout> log\|show\|blame`, the read verbs of `cairn` and `cairn-os`, `cairn learn` and `cairn memory accept\|reject`, and nothing else. What it could not check is noted once on `CAIRN_NOTIFY_MEMORY_REVIEW`. `cairn memory verify --dry-run` runs the checks and writes nothing. Once per instance on a machine with several |
 
 Host-specific paths come from the environment, because a machine's layout does not belong
 in this repository: `CAIRN_CLI_PATH`, `CAIRN_NODE_PATH`, `CAIRN_LOG_DIR`,
@@ -1413,7 +1421,7 @@ from is `release` by default — the tag of the version the instance reports, un
 `--unpinned`; that is the only way to schedule a branch. The defaults describe the
 machine rather than one host: on macOS the CLI is looked for in `~/.local/bin`, logs go to
 `~/Library/Logs`, and node is the one running the installer. `CAIRN_NOTIFY_VITALS` and
-`CAIRN_NOTIFY_FILES` name a task to report into; leave them unset and the jobs stay quiet. On
+`CAIRN_NOTIFY_FILES` name a task to report into, and `CAIRN_NOTIFY_MEMORY_REVIEW` the standing task a person reads for proposals the review could not check; leave them unset and the jobs stay quiet. On
 a machine with several instances, `reconcile` and `vitals` run once per instance
 (`--all-instances`) and exit non-zero if any run failed, and the targets name their
 instance: `CAIRN_NOTIFY_VITALS` is a comma list, one `<instance>:<ref>` per instance, and
@@ -1427,6 +1435,10 @@ can approve, since it releases anyone's claims. Where the
 keys are split per runtime, the CLI refuses to send a maintenance write under the default
 key (exit 3), because that key belongs to some other agent and a scheduled job's warning is
 read by nobody.
+
+The memory review runs as `CAIRN_AGENT=memory-review` with `CAIRN_API_KEY_MEMORY_REVIEW`, paired
+by the same `cairn setup --maintenance` with your agents' keys. It refuses to run under
+`maintenance` or a borrowed key, and the CLI refuses to send its writes under the default key.
 
 ### Keeping the copies honest
 

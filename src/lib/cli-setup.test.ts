@@ -396,7 +396,9 @@ describe('cairn setup — pairing', () => {
       HOME,
     )
     expect(code).toBe(0)
-    expect(requests.map((r) => r.runtimes)).toEqual([['claude-code'], ['maintenance']])
+    // The memory review's key is an ordinary one, approved with the member's agents (CAIRN-466).
+    expect(requests.map((r) => r.runtimes)).toEqual([['claude-code', 'memory-review'], ['maintenance']])
+    expect(stdout).toContain('runtimes  claude-code, maintenance, memory-review')
     expect(requests[0]!.host).toMatch(/^[A-Za-z0-9._-]+$/)
     expect(stdout).toContain('maintenance not issued')
     expect(await readFile(join(HOME, '.cairn', 'env'), 'utf8')).toContain('CAIRN_API_KEY_CLAUDE_CODE=sk_member')
