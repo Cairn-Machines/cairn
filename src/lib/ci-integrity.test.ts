@@ -55,6 +55,36 @@ describe('release validation boundary', () => {
     expect(at('npm run build')).toBeGreaterThanOrEqual(0)
   })
 
+  it('builds the app once, in the image, and type-checks it once, in check (COS-2670)', () => {
+    const ci = readFileSync(join(process.cwd(), '.github/workflows/ci.yml'), 'utf8')
+    expect(ci).not.toMatch(/run: npm run build/)
+    expect(ci).toContain('run: npm run typecheck')
+    expect(ci).toContain('--build-arg NEXT_SKIP_TYPECHECK=1')
+    const pkg = JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8'))
+    // Route types first, so tsc checks what next build's own pass used to.
+    expect(pkg.scripts.typecheck).toBe('next typegen && tsc --noEmit')
+    expect(readFileSync(join(process.cwd(), 'Dockerfile'), 'utf8')).toMatch(/\nARG NEXT_SKIP_TYPECHECK=\nRUN npm run build\n/)
+    expect(readFileSync(join(process.cwd(), 'next.config.ts'), 'utf8'))
+      .toContain("ignoreBuildErrors: process.env.NEXT_SKIP_TYPECHECK === '1'")
+    for (const file of ['deploy.yml', 'production.yml']) {
+      expect(readFileSync(join(process.cwd(), '.github/workflows', file), 'utf8'), file).not.toContain('NEXT_SKIP_TYPECHECK')
+    }
+    expect(readFileSync(join(process.cwd(), 'docker-compose.example.yml'), 'utf8')).not.toContain('NEXT_SKIP_TYPECHECK')
+  })
+
+  it('skips check and image on a push to main whose tree a green pull request run passed, and only then (COS-2670)', () => {
+    const ci = readFileSync(join(process.cwd(), '.github/workflows/ci.yml'), 'utf8')
+    const gate = "    needs: scope\n    if: ${{ !cancelled() && needs.scope.outputs.skip != 'true' }}\n"
+    expect(ci).toContain(`  check:\n${gate}`)
+    expect(ci).toContain(`  image:\n${gate}`)
+    expect(ci).toContain("if: github.event_name == 'push' && github.repository == 'Cairn-Machines/cairn'")
+    expect(ci).toContain('run: node .github/scripts/ci-tree-reuse.ts')
+    // Caches: every run restores, only a push to main saves.
+    expect(ci.match(/actions\/cache\/save@/g)).toHaveLength(1)
+    expect(ci).toMatch(/if: success\(\) && github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\n\s+uses: actions\/cache\/save@v4/)
+    expect(ci).toContain('--cache --cache-strategy content --cache-location')
+  })
+
   it('no workflow calls cairn-discord-send', () => {
     const dir = join(process.cwd(), '.github/workflows')
     const files = readdirSync(dir)

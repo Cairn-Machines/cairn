@@ -7,7 +7,10 @@ RUN apk add --no-cache libc6-compat
 # --- dependencies ----------------------------------------------------------
 FROM base AS deps
 COPY package.json package-lock.json* ./
-RUN npm ci
+# npm's cache lives in a BuildKit cache mount, so a rebuild after a lockfile
+# change downloads only what changed. The installed node_modules are the same.
+RUN --mount=type=cache,id=cairn-npm-cache,target=/root/.npm,sharing=shared \
+    npm ci --prefer-offline --no-audit --no-fund
 
 # --- build -----------------------------------------------------------------
 FROM base AS builder
@@ -30,6 +33,9 @@ RUN date -u +%Y-%m-%dT%H:%M:%SZ > public/build-time.txt
 # that directory is already carried into the runtime image.
 RUN node -e "const{createHash}=require('node:crypto'),{readFileSync,writeFileSync}=require('node:fs');writeFileSync('public/cli-hash.txt',createHash('sha256').update(readFileSync('cli/cairn.mjs')).digest('hex').slice(0,16))"
 ENV NEXT_TELEMETRY_DISABLED=1
+# CI's image job passes 1: its check job has already type-checked the whole
+# project. Left empty everywhere else, so a deploy's build checks its types.
+ARG NEXT_SKIP_TYPECHECK=
 RUN npm run build
 
 # --- migrations ------------------------------------------------------------

@@ -6,7 +6,44 @@ on:
     branches: [main]
 
 jobs:
+  # A push to main whose tree a green pull request run already checked runs neither check nor image again (after
+  # cairn-os, COS-1662): that run linted, type-checked, tested and built these exact files. deploy.yml waits for this
+  # workflow to conclude success, and a run whose other jobs were skipped does. Anything unsure runs both. On a pull
+  # request the lookup is skipped and the job is a no-op.
+  scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # The lookup reads this workflow's runs and the pull requests they came from.
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      skip: ${{ steps.reuse.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'push'
+
+      - uses: actions/setup-node@v4
+        if: github.event_name == 'push'
+        with:
+          node-version: 24.22.1
+
+      - name: reuse a green pull request run of this tree
+        id: reuse
+        if: github.event_name == 'push' && github.repository == 'Cairn-Machines/cairn'
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BEFORE: ${{ github.event.before }}
+          BRANCH: ${{ github.ref_name }}
+        run: node .github/scripts/ci-tree-reuse.ts
+
+  # Anything but a plain true from the lookup runs check and image: a failed scope job never passes a run unchecked.
   check:
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -16,13 +53,33 @@ jobs:
           node-version: 24.22.1
           cache: npm
 
-      - run: npm ci
+      - run: npm ci --prefer-offline --no-audit --no-fund
+
+      # Lint and typecheck caches: every run restores the newest one main saved, only a push to main saves one. A pull
+      # request cannot write into main's cache scope, so what it restores is always main's.
+      - name: restore the lint and typecheck caches
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/eslint-cache
+            tsconfig.tsbuildinfo
+          key: cairn-check-cache-${{ hashFiles('package-lock.json', 'tsconfig.json', 'eslint.config.mjs') }}-${{ github.run_id }}
+          restore-keys: cairn-check-cache-${{ hashFiles('package-lock.json', 'tsconfig.json', 'eslint.config.mjs') }}-
 
       - name: lint
-        run: npm run lint
+        run: npm run lint -- --cache --cache-strategy content --cache-location "$RUNNER_TEMP/eslint-cache/"
 
       - name: typecheck
         run: npm run typecheck
+
+      - name: save the lint and typecheck caches
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ runner.temp }}/eslint-cache
+            tsconfig.tsbuildinfo
+          key: cairn-check-cache-${{ hashFiles('package-lock.json', 'tsconfig.json', 'eslint.config.mjs') }}-${{ github.run_id }}
 
       - name: test
         run: npm test
@@ -31,12 +88,6 @@ jobs:
           # cannot be listed in one. Optional: unset, the guard that reads it
           # passes vacuously and the shape checks still run.
           CAIRN_PRIVATE_TERMS: ${{ secrets.CAIRN_PRIVATE_TERMS }}
-
-      - name: build
-        # Nothing to inject: the build reaches no database, and the Supabase
-        # placeholders that used to sit here were read by nothing once the
-        # runtime moved to the native PostgreSQL driver.
-        run: npm run build
 
       - name: agent guide stays within budget
         run: |
@@ -50,13 +101,16 @@ jobs:
   # The PostgreSQL integration suite (migrate a clean database, then
   # tests/integration/) runs on the Mac before merge, not here:
   # `npm run test:integration:local`, a .drove.json check. CI keeps the unit
-  # suite, the build and the image the deploy needs.
+  # suite and the image the deploy needs. The image job's build is the only
+  # build: a second `npm run build` in check compiled the same app again.
 
   # The image as it ships, started as a platform would start it. Nothing else
   # in CI builds the Dockerfile, so a start-up that only fails inside the
   # image — a package the standalone output did not carry — reached the VPS
   # deploy first, which rolled it back (CAIRN-304).
   image:
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -75,7 +129,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: build the runtime image
-        run: docker build --target runner --build-arg GIT_SHA=${GITHUB_SHA::7} -t cairn:ci .
+        # NEXT_SKIP_TYPECHECK=1: the check job's typecheck (next typegen, then
+        # tsc over the whole project, route types included) is the type check,
+        # so next build skips its own pass here. Only CI passes it: the deploy's
+        # build and any other build of the Dockerfile still check types.
+        run: docker build --target runner --build-arg GIT_SHA=${GITHUB_SHA::7} --build-arg NEXT_SKIP_TYPECHECK=1 -t cairn:ci .
       - name: start it the way the compose deployment does
         run: |
           docker run -d --name plain --network host -e PORT=3101 \

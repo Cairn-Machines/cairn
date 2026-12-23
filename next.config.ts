@@ -6,6 +6,9 @@ const nextConfig: NextConfig = {
   output: 'standalone',
   reactStrictMode: true,
   poweredByHeader: false,
+  // Only CI's image build sets NEXT_SKIP_TYPECHECK=1 (Dockerfile): the check job
+  // has already run `npm run typecheck` over the whole project.
+  typescript: { ignoreBuildErrors: process.env.NEXT_SKIP_TYPECHECK === '1' },
   // AGENTS.md is hand-written, read by every agent at session start, and held
   // under 8KB by CI. `next dev` appends a 679-byte block to it on every start,
   // so the file arrives over budget and the failure lands on whichever PR is
