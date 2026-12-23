@@ -9,6 +9,17 @@ out under **Breaking** with what to do about it.
 
 ## [Unreleased]
 
+### Changed
+
+- `npm run typecheck` runs `next typegen` first, so `tsc` also checks the route types
+  that only `next build` used to check.
+- The Docker image's `npm ci` keeps npm's cache in a BuildKit cache mount, so a rebuild after
+  a lockfile change downloads only what changed. The image's contents are the same.
+- CI builds the app once, in the image it starts, and skips that build's own type-check pass
+  after the check job's `npm run typecheck`; any other build of the Dockerfile still checks
+  types. A push to `main` whose tree a green pull request run already passed skips check and
+  image, and lint and typecheck reuse caches that only `main` saves.
+
 ### Fixed
 
 - The scheduled `dream` and `memory-review` jobs no longer fail every night on an instance
