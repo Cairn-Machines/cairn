@@ -11,6 +11,8 @@ out under **Breaking** with what to do about it.
 
 ### Changed
 
+- CI's check job runs on every push to main again, even when a pull request already passed the same tree: it is the
+  only run that saves the lint and typecheck caches pull requests restore. Only the image build still skips a proven tree.
 - `npm run typecheck` runs `next typegen` first, so `tsc` also checks the route types
   that only `next build` used to check.
 - The Docker image's `npm ci` keeps npm's cache in a BuildKit cache mount, so a rebuild after

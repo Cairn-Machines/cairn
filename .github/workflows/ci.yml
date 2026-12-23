@@ -40,10 +40,12 @@ jobs:
           BRANCH: ${{ github.ref_name }}
         run: node .github/scripts/ci-tree-reuse.ts
 
-  # Anything but a plain true from the lookup runs check and image: a failed scope job never passes a run unchecked.
+  # Anything but a plain true from the lookup runs image: a failed scope job never passes a run unchecked. check always runs:
+  # a push to main is the only run that saves the lint and typecheck caches every pull request restores (23 Dec, a skipped
+  # check left them unsaved).
   check:
     needs: scope
-    if: ${{ !cancelled() && needs.scope.outputs.skip != 'true' }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
