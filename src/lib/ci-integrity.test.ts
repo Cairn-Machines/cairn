@@ -72,10 +72,10 @@ describe('release validation boundary', () => {
     expect(readFileSync(join(process.cwd(), 'docker-compose.example.yml'), 'utf8')).not.toContain('NEXT_SKIP_TYPECHECK')
   })
 
-  it('skips check and image on a push to main whose tree a green pull request run passed, and only then (COS-2670)', () => {
+  it('skips image on a push to main whose tree a green pull request run passed, and only then; check always runs and saves the caches (COS-2670)', () => {
     const ci = readFileSync(join(process.cwd(), '.github/workflows/ci.yml'), 'utf8')
     const gate = "    needs: scope\n    if: ${{ !cancelled() && needs.scope.outputs.skip != 'true' }}\n"
-    expect(ci).toContain(`  check:\n${gate}`)
+    expect(ci).toContain("  check:\n    needs: scope\n    if: ${{ !cancelled() }}\n")
     expect(ci).toContain(`  image:\n${gate}`)
     expect(ci).toContain("if: github.event_name == 'push' && github.repository == 'Cairn-Machines/cairn'")
     expect(ci).toContain('run: node .github/scripts/ci-tree-reuse.ts')
