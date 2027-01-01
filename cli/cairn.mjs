@@ -3606,7 +3606,7 @@ const HELP = `cairn — agent-first task tracker and shared memory
     cairn dream [--day D] [--dry-run] [--no-model]  the nightly pass, as maintenance
     cairn dream|memory verify --skip-unkeyed   an instance with no key for the job (or, for
                                    the dream, one the server does not know as maintenance)
-                                   is skipped in one line, exit 0: what the schedule passes
+                                   is reported as not set up, exit 0; --all-instances implies it
     cairn graph <slug|ref|anchor|uri> [--depth 1-3]  its neighbourhood, nodes and edges
     cairn know [<slug>|<query>]    read it back, or list what applies here
     cairn know --gaps              where the memory has holes
@@ -5539,21 +5539,23 @@ const runReviewAgent = ({ context, proposals, checkouts, dry }) => {
 const REVIEW_LEFT_PATH = () => join(MUTABLE_DIR, 'memory-review-left.json')
 
 /**
- * `--skip-unkeyed`, which the scheduled dream and memory review pass: an
- * instance this machine holds no key of the job's own for is said in one line
- * and skipped, exit 0. A machine connected to several instances needs not pair
- * every job's key on every one, and a nightly exit 3 on the one that has none
- * buries the failures that mean something.
+ * `--skip-unkeyed`, which the scheduled dream and memory review pass and
+ * `--all-instances` implies for them: an instance this machine holds no key
+ * of the job's own for is reported as not set up in one line, exit 0. A
+ * machine connected to several instances needs not pair every job's key on
+ * every one, and a nightly exit 3 on the one that has none buries the failures
+ * that mean something.
  */
 const skipUnkeyed = (why) => {
   if (!flags['skip-unkeyed']) return false
   // What the run would have read is moot once it does not run.
   for (const flag of Object.keys(typedFlags)) readFlags.add(flag)
-  process.stdout.write(`skipped: ${why}\n`)
+  emit({ notSetUp: why }, { lines: () => [`not set up: ${why}`] })
   return true
 }
 
 const reviewProposals = async () => {
+  readFlags.add('skip-unkeyed') // taken also where there is a key, and so nothing to skip
   if (process.env.CAIRN_REVIEWER) die('cairn memory verify does not run inside a review')
   const dry = Boolean(flags['dry-run'])
   if (!AGENT || AGENT === 'maintenance' || AGENT === 'erasure') {
@@ -8018,6 +8020,7 @@ const commands = {
    */
   async dream() {
     if (process.env.CAIRN_DREAMER) die('cairn dream does not run inside a dream')
+    readFlags.add('skip-unkeyed')
     const day = valueFlag('day', ': YYYY-MM-DD') ?? yesterday()
     if (!KEY && skipUnkeyed(`no ${keyNameFor(AGENT || 'maintenance')} in ${ENV_LABEL}, so the dream does not run here`)) return
     // A key under that name the server does not know as maintenance is the
@@ -9243,6 +9246,10 @@ if (flags['all-instances']) {
       }
       passthrough.push(argv[i])
     }
+    // Implied, not left to the schedule: a job installed before the flag, or
+    // by another installer, never passes it, and its nightly exit 1 buried the
+    // failures of the instances that are set up.
+    if ((command === 'dream' || REVIEWING) && !flags['skip-unkeyed']) passthrough.push('--skip-unkeyed')
     // JSON is one document keyed by instance, so a caller can still parse it;
     // the table form reads as one section per instance.
     const structured = FORMAT !== 'tsv'

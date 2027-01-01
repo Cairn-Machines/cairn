@@ -308,7 +308,7 @@ describe('--skip-unkeyed, what the schedule passes', () => {
     const m = await machine(base, 'CAIRN_API_KEY_CLAUDE_CODE=k-claude')
     const r = await run(['memory', 'verify', '--skip-unkeyed'], m.home, { ...reviewEnv(m), ...(await withShim(m)) })
     expect(r.code).toBe(0)
-    expect(r.stdout).toMatch(/^skipped: no CAIRN_API_KEY_MEMORY_REVIEW in ~\/\.cairn\/env/)
+    expect(r.stdout).toMatch(/^not set up: no CAIRN_API_KEY_MEMORY_REVIEW in ~\/\.cairn\/env/)
     expect(seen).toEqual([])
     expect(existsSync(m.record)).toBe(false)
   })
@@ -327,7 +327,7 @@ describe('--skip-unkeyed, what the schedule passes', () => {
     const none = await machine(base, 'CAIRN_API_KEY_CLAUDE_CODE=k-claude')
     const bare = await run(['dream', '--skip-unkeyed'], none.home, { CAIRN_AGENT: 'maintenance' })
     expect(bare.code).toBe(0)
-    expect(bare.stdout).toContain('skipped: no CAIRN_API_KEY_MAINTENANCE')
+    expect(bare.stdout).toContain('not set up: no CAIRN_API_KEY_MAINTENANCE')
     expect(seen).toEqual([])
 
     const wrong = await machine(base, 'CAIRN_API_KEY_MAINTENANCE=k-not-really')
@@ -346,6 +346,60 @@ describe('--skip-unkeyed, what the schedule passes', () => {
     const r = await run(['reconcile', '--all-instances', '--skip-unkeyed'], m.home, { CAIRN_AGENT: 'maintenance' })
     expect(r.code).toBe(1)
     expect(r.stderr).toContain('--skip-unkeyed is for dream and memory verify')
+  })
+})
+
+describe('--all-instances, an instance not set up for the job', () => {
+  /** A machine connected to several instances, each with the env lines given. */
+  const several = async (instances: Record<string, { url: string; key: string }>) => {
+    const home = await temp('cairn-several-home-')
+    await mkdir(join(home, '.cairn'), { recursive: true })
+    await writeFile(join(home, '.cairn', 'instances.json'), JSON.stringify({
+      version: 1, instances: Object.fromEntries(Object.entries(instances).map(([name, { url }]) => [name, { url }])),
+    }))
+    for (const [name, { url, key }] of Object.entries(instances)) {
+      await mkdir(join(home, '.cairn', 'instances', name), { recursive: true })
+      await writeFile(join(home, '.cairn', 'instances', name, 'env'), `CAIRN_BASE_URL=${url}\n${key}\n`)
+    }
+    return home
+  }
+  const KEYS = { dream: 'CAIRN_API_KEY_MAINTENANCE=k-maint', review: 'CAIRN_API_KEY_MEMORY_REVIEW=k-review', none: 'CAIRN_API_KEY_CLAUDE_CODE=k-claude' }
+
+  // The command as the jobs installed before the flag run it: no --skip-unkeyed.
+  it('reports it and exits 0 for the review when the others pass', async () => {
+    const base = await serve([[]], [])
+    const home = await several({ work: { url: base, key: KEYS.review }, bare: { url: base, key: KEYS.none } })
+    const r = await run(['memory', 'verify', '--all-instances'], home, { CAIRN_AGENT: 'memory-review' })
+    expect(r.stdout).toMatch(/== instance work ==\nnothing to review\n== instance bare ==\nnot set up: no CAIRN_API_KEY_MEMORY_REVIEW/)
+    expect(r.stderr).not.toContain('failed')
+    expect(r.code).toBe(0)
+  })
+
+  it('reports it for the dream, with no key or one the server knows as something else', async () => {
+    const wrong = await serve([[]], [], { forbidDream: true })
+    const home = await several({ bare: { url: wrong, key: KEYS.none }, wrong: { url: wrong, key: KEYS.dream } })
+    const r = await run(['dream', '--all-instances'], home, { CAIRN_AGENT: 'maintenance' })
+    expect(r.stdout).toContain('not set up: no CAIRN_API_KEY_MAINTENANCE')
+    expect(r.stdout).toContain("is not this instance's maintenance key")
+    expect(r.code).toBe(0)
+  })
+
+  it('still exits 1 when an instance that is set up fails', async () => {
+    const base = await serve([[]], []) // No dream route: the plan is a 404.
+    const home = await several({ bare: { url: base, key: KEYS.none }, work: { url: base, key: KEYS.dream } })
+    const r = await run(['dream', '--all-instances'], home, { CAIRN_AGENT: 'maintenance' })
+    expect(r.stdout).toContain('not set up: no CAIRN_API_KEY_MAINTENANCE')
+    expect(r.stderr).toContain('dream on instance work failed (exit 1)')
+    expect(r.stderr).not.toContain('instance bare failed')
+    expect(r.code).toBe(1)
+  })
+
+  it('says it in JSON too', async () => {
+    const base = await serve([[]], [])
+    const home = await several({ bare: { url: base, key: KEYS.none } })
+    const r = await run(['memory', 'verify', '--all-instances', '--json'], home, { CAIRN_AGENT: 'memory-review' })
+    expect(JSON.parse(r.stdout)).toEqual({ instances: { bare: { notSetUp: expect.stringContaining('no CAIRN_API_KEY_MEMORY_REVIEW') } } })
+    expect(r.code).toBe(0)
   })
 })
 
