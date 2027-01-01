@@ -39,6 +39,11 @@ it('paginates live and ended sessions without losing ties or microseconds', asyn
     expect(second).toHaveLength(8)
     expect(new Set([...first, ...second].map((row) => row.id)).size).toBe(48)
 
+    // `cairn session show`: by the start of the id, or the runtime's own id.
+    const one = second[0]!
+    expect((await listSessions(owner, { id: one.id.slice(0, 13), limit: 5 })).map((row) => row.id)).toEqual([one.id])
+    expect((await listSessions(owner, { id: one.external_id, limit: 5 })).map((row) => row.id)).toEqual([one.id])
+
     const seen: string[] = []
     let before: string | undefined
     for (let page = 0; page < 60; page += 1) {

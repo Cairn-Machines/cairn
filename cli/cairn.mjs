@@ -3634,6 +3634,8 @@ const HELP = `cairn — agent-first task tracker and shared memory
                                    live entries [[reference]] it; --allow-dangling
                                    deletes anyway and leaves those references dangling
     cairn session list             recent sessions
+    cairn session show <ref>       one session whole: asked, learned, done, next, files;
+                                   the ref check prints (2026-12-31/ab12cd34), or its id
     cairn session checkpoint --id <id>  upsert ongoing session, do not checkpoint held tasks
     cairn session end --id <id>    write the episodic record, checkpoint what is held
                                    end|checkpoint: --about <uri,…> what the run was about
@@ -5692,6 +5694,21 @@ const tellMatches = (results) => {
   }
 }
 
+/** A session's ref is only its day, so the start of its id is added: `cairn show` opens the whole. */
+const SESSION_REF = /^\d{4}-\d{2}-\d{2}\/([0-9a-f]{8}[0-9a-f-]*)$/i
+const sessionRef = (r) => (r.kind === 'session' && r.id ? `${r.ref}/${r.id.slice(0, 8)}` : r.ref)
+
+const showSession = async (given) => {
+  const id = SESSION_REF.exec(given)?.[1] ?? given
+  if (id.length < 8) die('usage: cairn session show <ref>   the ref cairn check prints, e.g. 2026-12-31/ab12cd34')
+  const data = await request('GET', `/api/v1/sessions?${new URLSearchParams({ id })}`)
+  // A server from before this filter ignores it and answers with the newest sessions.
+  const found = (data.results ?? []).filter((r) => r.externalId === id || r.id?.toLowerCase().startsWith(id.toLowerCase()))
+  if (found.length === 0) die(`no session "${given}" on ${INSTANCE.name ?? 'this instance'}; cairn check "<subject>" --kinds session finds one`)
+  if (found.length > 1) die(`"${given}" fits ${found.length} sessions: ${found.map((r) => r.id).join(', ')}`)
+  return emit(found[0])
+}
+
 const commands = {
   async check() {
     const q = need(positional[0], 'usage: cairn check "<subject>"')
@@ -5733,7 +5750,7 @@ const commands = {
       rows: (d) =>
         d.results.map((r) => ({
           kind: r.kind ?? 'task',
-          ref: r.ref,
+          ref: sessionRef(r),
           // A stale fact is still current knowledge; what it is not is
           // confirmed. Said in the column already read for exactly that,
           // rather than as a column everyone learns to ignore.
@@ -5814,6 +5831,7 @@ const commands = {
 
   async show() {
     const ref = need(positional[0], 'usage: cairn show <ref>')
+    if (SESSION_REF.test(ref)) return showSession(ref)
     // A digest by default: the answer in full, findings and decisions, a
     // clipped body, and a note of what was withheld. `--full` for everything.
     const suffix = flags.full ? '' : '?view=digest'
@@ -9167,6 +9185,8 @@ const commands = {
       return emit(written)
     }
 
+    if (verb === 'show') return showSession(need(positional[0], 'usage: cairn session show <ref>'))
+
     if (verb === 'list') {
       const params = new URLSearchParams()
       if (flags.project) params.set('project', flags.project)
@@ -9188,7 +9208,7 @@ const commands = {
       })
     }
 
-    die(`unknown session verb "${verb}" — try: checkpoint, end, list`)
+    die(`unknown session verb "${verb}" — try: checkpoint, end, list, show`)
   },
 }
 

@@ -73,11 +73,11 @@ cairn show ACME-42          # digest: the answer, findings, a clipped body
 cairn show ACME-42 --full   # everything; update --body replaces it: edit this
 cairn log ACME-42           # what agents said · cairn history: what actually changed
 cairn recall ACME-42        # decisions and facts that bear on this task
-cairn know <slug>           # read a knowledge hit
+cairn know <slug>           # a knowledge hit; a session hit: cairn show <ref>
 ```
 
 `#0` means the subject is new. `--kinds task,note,knowledge,session` narrows `check`
-(default: all — you cannot know which store holds the answer); `--assignee me|<who>` keeps
+(default: all; any may hold the answer); `--assignee me|<who>` keeps
 one person's tasks. Never pull bodies in bulk — the index is for choosing what to read.
 
 `recall` starts from the task: resolutions and decision/finding notes on related tasks and

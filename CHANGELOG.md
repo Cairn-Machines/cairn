@@ -9,6 +9,13 @@ out under **Breaking** with what to do about it.
 
 ## [Unreleased]
 
+### Added
+
+- `cairn session show <ref>` reads one session whole: what was asked, learned and done, what comes next, and
+  its files. `cairn check` now prints a session as `2026-12-31/ab12cd34`, which it and `cairn show` open; before,
+  a session hit showed only its day and title, and nothing could read the rest. API: `GET /api/v1/sessions?id=`,
+  and `id` on session hits of `/api/v1/search`.
+
 ## [0.30.1] — 2027-01-01
 
 ### Fixed
