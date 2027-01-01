@@ -24,10 +24,11 @@ import {
   episodeSlug,
   learnedLines,
   monthOf,
-  outsidePlan,
   PLAN_TTL_HOURS,
   stampProblem,
+  withinPlan,
   type DreamAllowed,
+  type DreamLinkRel,
 } from '@/lib/memory-dream'
 
 /**
@@ -180,7 +181,9 @@ export const dreamApplySchema = z.object({
   links: z.array(z.object({
     slug: z.string().max(120),
     to: z.string().max(420),
-    rel: z.enum(['relates', 'supports', 'about', 'derived_from', 'follows']).default('relates'),
+    // Any short word: withinPlan drops a link of another type, where an enum
+    // here would refuse the whole night for it.
+    rel: z.string().max(40).default('relates'),
     reason: z.string().max(300).optional(),
   })).max(200).default([]),
   proposals: z.array(z.object({
@@ -262,18 +265,25 @@ export const dreamApply = async (actor: Actor, input: DreamApply, now = Date.now
     `select count(*)::int as n from knowledge where state = 'active' and kind <> 'episode'`)).rows[0]?.n ?? 0
   const caps = capProblems(input, activeCount)
   if (caps.length > 0) throw new MemoryRefusal('validation_failed', `Over the night's caps: ${caps.join('; ')}.`)
-  const outside = outsidePlan(input, plan.rows[0].allowed)
-  if (outside.length > 0) {
-    throw new MemoryRefusal('validation_failed', `Not in this night's plan: ${outside.slice(0, 10).join('; ')}.`)
+  // Only what the plan offered goes further. A night with nothing left is
+  // refused before it is claimed, so it can be dreamed again.
+  const { kept, dropped } = withinPlan(input, plan.rows[0].allowed)
+  if (dropped.length > 0 && kept.episodes.length + kept.links.length + kept.proposals.length === 0) {
+    throw new MemoryRefusal(
+      'validation_failed',
+      `Nothing valid is left of this night, so nothing was written. Not in this night's plan: ${dropped.slice(0, 10).join('; ')}` +
+        `${dropped.length > 10 ? ` and ${dropped.length - 10} more` : ''}.`,
+    )
   }
   // The night is claimed before anything is written, so two applies cannot
-  // both pass; a failure gives it back.
+  // both pass; a failure gives it back. A partial night claims its day too:
+  // what was dropped is not dreamed again.
   const claimed = await pool().query(
     'insert into memory_dreams (day, stamp, actor_id) values ($1, $2, $3) on conflict (day) do nothing',
     [input.day, input.stamp, actor.actorId])
   if (!claimed.rowCount) throw new MemoryRefusal('conflict', `${input.day} was already dreamed; a night is applied once.`)
   try {
-    return await applyNight(actor, input)
+    return await applyNight(actor, { ...input, ...kept }, dropped)
   } catch (error) {
     await pool().query('delete from memory_dreams where day = $1 and stamp = $2', [input.day, input.stamp])
     throw error
@@ -282,9 +292,13 @@ export const dreamApply = async (actor: Actor, input: DreamApply, now = Date.now
   }
 }
 
-const applyNight = async (actor: Actor, input: DreamApply) => {
-
-  const skipped: string[] = []
+/** `input` is the night already cut to its plan; `dropped` says what was cut. */
+const applyNight = async (
+  actor: Actor,
+  input: Omit<DreamApply, 'links'> & { links: (DreamApply['links'][number] & { rel: DreamLinkRel })[] },
+  dropped: string[],
+) => {
+  const skipped = dropped.map((d) => `not in this night's plan: ${d}`)
   const done = { episodes: 0, links: 0, promote: 0, supersede: 0, archive: 0, contradiction: 0 }
   const previousDay = new Date(Date.parse(`${input.day}T00:00:00Z`) - DAY_MS).toISOString().slice(0, 10)
 
@@ -373,11 +387,15 @@ const applyNight = async (actor: Actor, input: DreamApply) => {
         `${retention.reads} old read(s) and ${retention.queries} old search text(s) cleared.`
       : '',
     skipped.length > 0 ? `Skipped: ${skipped.length}.` : '',
-    input.journal ? cleanText(input.journal) : '',
+    // The model's own words stand only for a night that stayed in its plan: free
+    // text has no reference to check, and may come from where the dropped did.
+    dropped.length > 0
+      ? `Dropped as outside the night's plan: ${dropped.length}. The model's own journal was not kept.`
+      : input.journal ? cleanText(input.journal) : '',
   ].filter(Boolean).join('\n\n')
   await writeEpisode(actor, `dream-${input.day}`, `Dream journal ${input.day}`, clipEpisode(journal), null)
 
-  const summary = { ...done, skipped: skipped.length, retention }
+  const summary = { ...done, skipped: skipped.length, outsidePlan: dropped.length, retention }
   await pool().query('update memory_dreams set summary = $2 where day = $1', [input.day, JSON.stringify(summary)])
   await recordActivity([{
     actor_type: actor.actorType,
@@ -386,7 +404,7 @@ const applyNight = async (actor: Actor, input: DreamApply) => {
     data: { day: input.day, ...summary },
   }], actor.userId, actor.host)
 
-  return { day: input.day, applied: done, skipped, retention }
+  return { day: input.day, applied: done, skipped, outsidePlan: dropped.length, retention }
 }
 
 /**

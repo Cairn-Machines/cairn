@@ -96,41 +96,64 @@ export const monthOf = (episodeSlugValue: string): { month: string; suffix: stri
 /** How many sessions and tasks one episode may cite. */
 export const EPISODE_LINKS_CAP = 40
 
+/**
+ * The links a dream may write. Narrower than LINK_RELS on purpose:
+ * `supersedes` and `contradicts` are proposals someone else settles.
+ */
+export const DREAM_LINK_RELS = ['relates', 'supports', 'about', 'derived_from', 'follows'] as const
+export type DreamLinkRel = (typeof DREAM_LINK_RELS)[number]
+const mayLink = (rel: string): rel is DreamLinkRel => (DREAM_LINK_RELS as readonly string[]).includes(rel)
+
 /** What a plan handed out, and so all its apply may touch. */
 export type DreamAllowed = { sessions: string[]; tasks: string[]; slugs: string[] }
 
-type PlannedOps = {
-  episodes: { sessions: string[]; tasks: string[] }[]
-  links: { slug: string; to: string }[]
-  proposals: { op: string; slug?: string; other?: string; session?: string }[]
-}
+type PlannedEpisode = { sessions: string[]; tasks: string[] }
+type PlannedLink = { slug: string; to: string; rel: string }
+type PlannedProposal = { op: string; slug?: string; other?: string; session?: string }
+
+/** Reasons said per dropped item; an item can name two hundred strangers. */
+const REASONS_SHOWN = 5
 
 /**
- * Everything an apply names that its plan did not offer. The model works from
- * the plan, so anything outside it came from somewhere else: a prompt in a
- * session's text steering the dream at entries it was never shown.
+ * A night cut down to what its plan offered. The model works from the plan, so
+ * anything outside it came from somewhere else: an id it got wrong, or a
+ * prompt in a session's text steering the dream at entries it was never shown.
+ * The whole item goes, not only the reference: its words may come from the
+ * same place. So does a link of a type the dream may not write. The rest of
+ * the night stands (COS-2411).
  */
-export const outsidePlan = (ops: PlannedOps, allowed: DreamAllowed): string[] => {
+export const withinPlan = <E extends PlannedEpisode, L extends PlannedLink, P extends PlannedProposal>(
+  ops: { episodes: E[]; links: L[]; proposals: P[] },
+  allowed: DreamAllowed,
+): { kept: { episodes: E[]; links: (L & { rel: DreamLinkRel })[]; proposals: P[] }; dropped: string[] } => {
   const sessions = new Set(allowed.sessions)
   const tasks = new Set(allowed.tasks.map((t) => t.toUpperCase()))
   const slugs = new Set(allowed.slugs)
-  const out: string[] = []
-  ops.episodes.forEach((e, i) => {
-    if (e.sessions.length + e.tasks.length > EPISODE_LINKS_CAP) out.push(`episode ${i + 1} cites over ${EPISODE_LINKS_CAP} sessions and tasks`)
-    for (const s of e.sessions) if (!sessions.has(s)) out.push(`session ${s}`)
-    for (const t of e.tasks) if (!tasks.has(t.toUpperCase())) out.push(`task ${t}`)
-  })
-  for (const l of ops.links) {
-    if (!slugs.has(l.slug)) out.push(`entry ${l.slug}`)
-    if (!slugs.has(l.to) && !tasks.has(l.to.toUpperCase())) out.push(`link target ${l.to}`)
-  }
-  for (const p of ops.proposals) {
+  const dropped: string[] = []
+  const keep = <T>(items: T[], label: (item: T, i: number) => string, outside: (item: T) => string[]): T[] =>
+    items.filter((item, i) => {
+      const reasons = [...new Set(outside(item))]
+      if (reasons.length === 0) return true
+      const more = reasons.length - REASONS_SHOWN
+      dropped.push(`${label(item, i)}: ${reasons.slice(0, REASONS_SHOWN).join(', ')}${more > 0 ? ` and ${more} more` : ''}`)
+      return false
+    })
+
+  const episodes = keep(ops.episodes, (_, i) => `episode ${i + 1}`, (e) => [
+    ...(e.sessions.length + e.tasks.length > EPISODE_LINKS_CAP ? [`cites over ${EPISODE_LINKS_CAP} sessions and tasks`] : []),
+    ...e.sessions.filter((s) => !sessions.has(s)).map((s) => `session ${s}`),
+    ...e.tasks.filter((t) => !tasks.has(t.toUpperCase())).map((t) => `task ${t}`),
+  ])
+  const links = keep(ops.links, (_, i) => `link ${i + 1}`, (l) => [
+    ...(mayLink(l.rel) ? [] : [`link type ${JSON.stringify(l.rel)} is not one the dream may write`]),
+    ...(slugs.has(l.slug) ? [] : [`entry ${l.slug}`]),
+    ...(slugs.has(l.to) || tasks.has(l.to.toUpperCase()) ? [] : [`link target ${l.to}`]),
+  ])
+  const proposals = keep(ops.proposals, (p, i) => `proposal ${i + 1} (${p.op})`, (p) => {
     if (p.op === 'promote') {
-      if (!p.session || !sessions.has(p.session)) out.push(`a promotion without a planned session (${p.session ?? 'none'})`)
-      continue
+      return p.session && sessions.has(p.session) ? [] : [`a promotion without a planned session (${p.session ?? 'none'})`]
     }
-    if (p.slug && !slugs.has(p.slug)) out.push(`entry ${p.slug}`)
-    if (p.other && !slugs.has(p.other)) out.push(`entry ${p.other}`)
-  }
-  return [...new Set(out)]
+    return [p.slug, p.other].filter((s): s is string => Boolean(s) && !slugs.has(s!)).map((s) => `entry ${s}`)
+  })
+  return { kept: { episodes, links: links.filter((l): l is L & { rel: DreamLinkRel } => mayLink(l.rel)), proposals }, dropped }
 }

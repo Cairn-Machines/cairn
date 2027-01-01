@@ -1,5 +1,6 @@
 import type { OpenapiHelpers } from './openapi-lab'
 import { dreamApplySchema } from './memory-dream'
+import { DREAM_LINK_RELS } from '@/lib/memory-dream'
 import { anchorErase, anchorMerge, anchorUpsert, forgetAbout, linkCreate, proposalDecision, LINK_RELS, MEMORY_KINDS, MEMORY_STATES } from '@/schemas/memory'
 
 /**
@@ -100,9 +101,13 @@ export const memoryPaths = ({ json, body, okResponse, errorResponse }: OpenapiHe
       description:
         'Episodes (at most 1,500 characters, contact details and secrets taken out), links (at most 80) and proposals ' +
         'only. Nothing is merged, superseded or archived here: those are proposals someone else accepts. Once per day, ' +
-        'with a stamp under 12 hours old, maintenance key only. Applies the retention defaults on the way out.',
+        'with a stamp under 12 hours old, maintenance key only. An item that names ' +
+        'something its plan did not offer, an episode citing over 40 sessions and tasks, or a link whose `rel` is not ' +
+        `one of ${DREAM_LINK_RELS.join(', ')}, is dropped, listed in \`skipped\` and counted in \`outsidePlan\`; the ` +
+        '`journal` is then not stored. Such a partial night still claims its day: what was dropped is not dreamed ' +
+        'again. A night with nothing left is refused and its day stays free. Applies the retention defaults on the way out.',
       requestBody: body(json(dreamApplySchema)),
-      responses: { '200': okResponse('{ day, applied, skipped, retention }.'), '403': errorResponse, '409': errorResponse },
+      responses: { '200': okResponse('{ day, applied, skipped, outsidePlan, retention }.'), '403': errorResponse, '409': errorResponse },
     },
   },
   '/memory/day': {

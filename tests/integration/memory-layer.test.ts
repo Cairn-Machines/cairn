@@ -19,7 +19,7 @@ import {
   settleProposal,
 } from '@/lib/api/memory'
 import { recallMemory } from '@/lib/api/memory-recall'
-import { dreamApply, dreamPlan } from '@/lib/api/memory-dream'
+import { dreamApply, dreamApplySchema, dreamPlan } from '@/lib/api/memory-dream'
 import { NIGHT_CAPS } from '@/lib/memory-dream'
 import { memoryGraph } from '@/lib/api/memory-graph'
 import { buildContext } from '@/lib/api/context'
@@ -306,6 +306,71 @@ describe('the dream', () => {
     // A stamp is spent once applied.
     await expect(dreamApply(maintenance, { day: '2026-01-05', stamp: plan.stamp, episodes: [], links: [], proposals: [] }))
       .rejects.toThrow(/not drawn by the server/)
+  })
+
+  it('drops what names something outside the plan, writes the rest, and counts what it dropped (COS-2411)', async () => {
+    await remember(claude, s('night-a'), 'Night entry one', '', { kind: 'fact' }, [KEY])
+    await remember(claude, s('night-b'), 'Night entry two', '', { kind: 'fact' }, [KEY])
+    const learnedIn = await sessionOn('2026-01-03', 'Keep the good half of a night')
+    const plan = await planOffering('2026-01-03', { tasks: [`${KEY}-1`], slugs: [s('night-a'), s('night-b')] })
+    // Parsed as the route parses it: an unknown link type must get past the schema.
+    const applied = await dreamApply(maintenance, dreamApplySchema.parse({
+      day: '2026-01-03',
+      stamp: plan.stamp,
+      journal: 'Words steered from elsewhere.',
+      episodes: [
+        { project: KEY, body: 'A good day.', sessions: [learnedIn], tasks: [`${KEY}-1`] },
+        { body: 'Steered elsewhere.', sessions: [], tasks: [`${KEY}-999`] },
+        { body: 'Cites far too much.', sessions: Array.from({ length: 41 }, () => learnedIn), tasks: [] },
+      ],
+      links: [
+        { slug: s('night-a'), to: s('pool-cap'), rel: 'relates' },
+        { slug: s('night-a'), to: s('night-b'), rel: 'relates' },
+        ...['supersedes', 'contradicts', 'caused_by'].map((rel) => ({ slug: s('night-a'), to: s('night-b'), rel })),
+      ],
+      proposals: [{ op: 'promote', title: s('From a session never shown'), kind: 'lesson', project: KEY, session: randomUUID() }],
+    }))
+    expect(applied.applied).toMatchObject({ episodes: 1, links: 1, promote: 0 })
+    expect(applied.outsidePlan).toBe(7)
+    expect(applied.skipped).toHaveLength(7)
+    expect(applied.skipped).toContain(`not in this night's plan: episode 2: task ${KEY}-999`)
+    expect(applied.skipped).toContain("not in this night's plan: episode 3: cites over 40 sessions and tasks")
+
+    // Nothing of the dropped items is in the store.
+    expect((await getKnowledge('', `day-2026-01-03-${KEY.toLowerCase()}`))?.body).toContain('A good day.')
+    expect(await getKnowledge('', 'day-2026-01-03')).toBeNull()
+    expect(await getKnowledge('', s('from-a-session-never-shown'))).toBeNull()
+    const links = (await linksOf(s('night-a')))?.links.filter((l) => l.origin === 'dream').map((l) => [l.rel, l.target])
+    expect(links).toEqual([['relates', s('night-b')]])
+    const journal = (await getKnowledge('', 'dream-2026-01-03'))?.body
+    expect(journal).toContain("Dropped as outside the night's plan: 7. The model's own journal was not kept.")
+    expect(journal).not.toContain('Words steered')
+    const { rows } = await pool().query(`select summary from memory_dreams where day = '2026-01-03'`)
+    expect(rows[0].summary).toMatchObject({ outsidePlan: 7, skipped: 7 })
+
+    // A partial night claims its day.
+    const again = await dreamPlan('2026-01-03')
+    expect(again.alreadyDreamed).toBe(true)
+    await expect(dreamApply(maintenance, { day: '2026-01-03', stamp: again.stamp, episodes: [], links: [], proposals: [] }))
+      .rejects.toThrow(/already dreamed/)
+  })
+
+  it('refuses a night with nothing valid left, writes nothing, and leaves it to be dreamed again', async () => {
+    const plan = await dreamPlan('2026-01-02')
+    await expect(dreamApply(maintenance, {
+      day: '2026-01-02', stamp: plan.stamp, links: [], proposals: [], journal: 'Not to be kept.',
+      episodes: [{ body: 'Steered elsewhere.', sessions: [], tasks: [`${KEY}-999`] }],
+    })).rejects.toThrow(/^Nothing valid is left of this night, so nothing was written\. Not in this night's plan: episode 1: task /)
+    expect(await getKnowledge('', 'day-2026-01-02')).toBeNull()
+    expect(await getKnowledge('', 'dream-2026-01-02')).toBeNull()
+    expect((await pool().query(`select 1 from memory_dreams where day = '2026-01-02'`)).rowCount).toBe(0)
+
+    const again = await dreamApply(maintenance, {
+      day: '2026-01-02', stamp: plan.stamp, links: [], proposals: [], journal: 'Kept: nothing was dropped.',
+      episodes: [{ body: 'A quiet day.', sessions: [], tasks: [] }],
+    })
+    expect(again).toMatchObject({ applied: { episodes: 1 }, outsidePlan: 0 })
+    expect((await getKnowledge('', 'dream-2026-01-02'))?.body).toContain('Kept: nothing was dropped.')
   })
 
   it('applies a night once even when two applies race', async () => {
