@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   archiveCap,
   capProblems,
+  DREAM_LINK_RELS,
   clipEpisode,
   dreamStamp,
   episodeSlug,
@@ -64,7 +65,7 @@ describe('an apply stays inside its plan', () => {
   const none = { episodes: [], links: [], proposals: [] }
   const good = {
     episodes: [{ sessions: ['s1'], tasks: ['cos-1'] }],
-    links: [{ slug: 'a', to: 'b' }, { slug: 'a', to: 'COS-1' }],
+    links: [{ slug: 'a', to: 'b', rel: 'relates' }, { slug: 'a', to: 'COS-1', rel: 'about' }],
     proposals: [{ op: 'promote', session: 's1' }, { op: 'supersede', slug: 'a', other: 'b' }],
   }
 
@@ -75,7 +76,7 @@ describe('an apply stays inside its plan', () => {
   it('drops each item naming something it was never shown, says which, and keeps the rest', () => {
     expect(withinPlan({
       episodes: [...good.episodes, { sessions: ['s1', 's9'], tasks: ['COS-9'] }],
-      links: [{ slug: 'secret-note', to: 'a' }, { slug: 'a', to: 'COS-9' }, ...good.links],
+      links: [{ slug: 'secret-note', to: 'a', rel: 'relates' }, { slug: 'a', to: 'COS-9', rel: 'relates' }, ...good.links],
       proposals: [{ op: 'archive', slug: 'someone-elses' }, { op: 'promote' }, { op: 'supersede', slug: 'a', other: 'z' }, ...good.proposals],
     }, allowed)).toEqual({
       kept: good,
@@ -97,6 +98,13 @@ describe('an apply stays inside its plan', () => {
       kept: { ...none, episodes: [atCap] },
       dropped: [`episode 1: cites over ${EPISODE_LINKS_CAP} sessions and tasks`],
     })
+  })
+
+  it('drops a link of a type the dream may not write, the ones the store knows included', () => {
+    const link = (rel: string) => ({ slug: 'a', to: 'b', rel })
+    const { kept, dropped } = withinPlan({ ...none, links: [link('supersedes'), link('contradicts'), link('caused_by'), ...DREAM_LINK_RELS.map(link)] }, allowed)
+    expect(kept.links.map((l) => l.rel)).toEqual(['relates', 'supports', 'about', 'derived_from', 'follows'])
+    expect(dropped).toEqual(['supersedes', 'contradicts', 'caused_by'].map((rel, i) => `link ${i + 1}: link type "${rel}" is not one the dream may write`))
   })
 
   it('says a few of many strangers, and how many more', () => {

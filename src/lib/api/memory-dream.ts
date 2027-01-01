@@ -28,6 +28,7 @@ import {
   stampProblem,
   withinPlan,
   type DreamAllowed,
+  type DreamLinkRel,
 } from '@/lib/memory-dream'
 
 /**
@@ -180,7 +181,9 @@ export const dreamApplySchema = z.object({
   links: z.array(z.object({
     slug: z.string().max(120),
     to: z.string().max(420),
-    rel: z.enum(['relates', 'supports', 'about', 'derived_from', 'follows']).default('relates'),
+    // Any short word: withinPlan drops a link of another type, where an enum
+    // here would refuse the whole night for it.
+    rel: z.string().max(40).default('relates'),
     reason: z.string().max(300).optional(),
   })).max(200).default([]),
   proposals: z.array(z.object({
@@ -273,7 +276,8 @@ export const dreamApply = async (actor: Actor, input: DreamApply, now = Date.now
     )
   }
   // The night is claimed before anything is written, so two applies cannot
-  // both pass; a failure gives it back.
+  // both pass; a failure gives it back. A partial night claims its day too:
+  // what was dropped is not dreamed again.
   const claimed = await pool().query(
     'insert into memory_dreams (day, stamp, actor_id) values ($1, $2, $3) on conflict (day) do nothing',
     [input.day, input.stamp, actor.actorId])
@@ -289,7 +293,11 @@ export const dreamApply = async (actor: Actor, input: DreamApply, now = Date.now
 }
 
 /** `input` is the night already cut to its plan; `dropped` says what was cut. */
-const applyNight = async (actor: Actor, input: DreamApply, dropped: string[]) => {
+const applyNight = async (
+  actor: Actor,
+  input: Omit<DreamApply, 'links'> & { links: (DreamApply['links'][number] & { rel: DreamLinkRel })[] },
+  dropped: string[],
+) => {
   const skipped = dropped.map((d) => `not in this night's plan: ${d}`)
   const done = { episodes: 0, links: 0, promote: 0, supersede: 0, archive: 0, contradiction: 0 }
   const previousDay = new Date(Date.parse(`${input.day}T00:00:00Z`) - DAY_MS).toISOString().slice(0, 10)
@@ -378,8 +386,12 @@ const applyNight = async (actor: Actor, input: DreamApply, dropped: string[]) =>
       ? `Retention: ${retention.expired} proposal(s) expired, ${retention.folded} old episode(s) folded into months, ` +
         `${retention.reads} old read(s) and ${retention.queries} old search text(s) cleared.`
       : '',
-    skipped.length > 0 ? `Skipped: ${skipped.length}${dropped.length > 0 ? `, ${dropped.length} of them outside the night's plan` : ''}.` : '',
-    input.journal ? cleanText(input.journal) : '',
+    skipped.length > 0 ? `Skipped: ${skipped.length}.` : '',
+    // The model's own words stand only for a night that stayed in its plan: free
+    // text has no reference to check, and may come from where the dropped did.
+    dropped.length > 0
+      ? `Dropped as outside the night's plan: ${dropped.length}. The model's own journal was not kept.`
+      : input.journal ? cleanText(input.journal) : '',
   ].filter(Boolean).join('\n\n')
   await writeEpisode(actor, `dream-${input.day}`, `Dream journal ${input.day}`, clipEpisode(journal), null)
 

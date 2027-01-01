@@ -96,11 +96,19 @@ export const monthOf = (episodeSlugValue: string): { month: string; suffix: stri
 /** How many sessions and tasks one episode may cite. */
 export const EPISODE_LINKS_CAP = 40
 
+/**
+ * The links a dream may write. Narrower than LINK_RELS on purpose:
+ * `supersedes` and `contradicts` are proposals someone else settles.
+ */
+export const DREAM_LINK_RELS = ['relates', 'supports', 'about', 'derived_from', 'follows'] as const
+export type DreamLinkRel = (typeof DREAM_LINK_RELS)[number]
+const mayLink = (rel: string): rel is DreamLinkRel => (DREAM_LINK_RELS as readonly string[]).includes(rel)
+
 /** What a plan handed out, and so all its apply may touch. */
 export type DreamAllowed = { sessions: string[]; tasks: string[]; slugs: string[] }
 
 type PlannedEpisode = { sessions: string[]; tasks: string[] }
-type PlannedLink = { slug: string; to: string }
+type PlannedLink = { slug: string; to: string; rel: string }
 type PlannedProposal = { op: string; slug?: string; other?: string; session?: string }
 
 /** Reasons said per dropped item; an item can name two hundred strangers. */
@@ -111,12 +119,13 @@ const REASONS_SHOWN = 5
  * anything outside it came from somewhere else: an id it got wrong, or a
  * prompt in a session's text steering the dream at entries it was never shown.
  * The whole item goes, not only the reference: its words may come from the
- * same place. The rest of the night stands (COS-2411).
+ * same place. So does a link of a type the dream may not write. The rest of
+ * the night stands (COS-2411).
  */
 export const withinPlan = <E extends PlannedEpisode, L extends PlannedLink, P extends PlannedProposal>(
   ops: { episodes: E[]; links: L[]; proposals: P[] },
   allowed: DreamAllowed,
-): { kept: { episodes: E[]; links: L[]; proposals: P[] }; dropped: string[] } => {
+): { kept: { episodes: E[]; links: (L & { rel: DreamLinkRel })[]; proposals: P[] }; dropped: string[] } => {
   const sessions = new Set(allowed.sessions)
   const tasks = new Set(allowed.tasks.map((t) => t.toUpperCase()))
   const slugs = new Set(allowed.slugs)
@@ -136,6 +145,7 @@ export const withinPlan = <E extends PlannedEpisode, L extends PlannedLink, P ex
     ...e.tasks.filter((t) => !tasks.has(t.toUpperCase())).map((t) => `task ${t}`),
   ])
   const links = keep(ops.links, (_, i) => `link ${i + 1}`, (l) => [
+    ...(mayLink(l.rel) ? [] : [`link type ${JSON.stringify(l.rel)} is not one the dream may write`]),
     ...(slugs.has(l.slug) ? [] : [`entry ${l.slug}`]),
     ...(slugs.has(l.to) || tasks.has(l.to.toUpperCase()) ? [] : [`link target ${l.to}`]),
   ])
@@ -145,5 +155,5 @@ export const withinPlan = <E extends PlannedEpisode, L extends PlannedLink, P ex
     }
     return [p.slug, p.other].filter((s): s is string => Boolean(s) && !slugs.has(s!)).map((s) => `entry ${s}`)
   })
-  return { kept: { episodes, links, proposals }, dropped }
+  return { kept: { episodes, links: links.filter((l): l is L & { rel: DreamLinkRel } => mayLink(l.rel)), proposals }, dropped }
 }
