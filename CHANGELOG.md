@@ -9,6 +9,11 @@ out under **Breaking** with what to do about it.
 
 ## [Unreleased]
 
+### Fixed
+
+- The deploy's image build type-checks again: `.dockerignore` left out `.github/scripts`, which a test
+  imports, so 0.30.0 never deployed. A test now checks the build context holds what the sources import.
+
 ## [0.30.0] — 2027-01-01
 
 ### Added
