@@ -14,6 +14,8 @@ const listQuery = z.object({
   /** Real work only, for Cairn OS's memory backfill (COS-2417): Cairn OS keys only. */
   real: z.enum(['1', 'true']).optional(),
   since: z.string().datetime({ offset: true }).optional(),
+  /** The machine that recorded it, exactly as the list shows it. */
+  host: z.string().max(100).optional(),
   /** One session, by the start of its id or its runtime's id; the answer names its files. */
   id: z.string().min(8).max(200).optional(),
   /** Keyset cursor from a previous page's `next`. */
@@ -46,8 +48,11 @@ export const GET = route({
         platform: r.platform_source,
         agent: r.agent_id,
         cwd: r.cwd,
+        host: r.host ?? null,
         startedAt: r.started_at,
         endedAt: r.ended_at,
+        // The last sign of life of a session with no end; the list is ordered by endedAt ?? updatedAt.
+        updatedAt: r.updated_at,
         request: r.request,
         scheduled: r.scheduled,
         // A company session: its words are in Cairn OS.

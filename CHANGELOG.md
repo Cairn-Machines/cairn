@@ -9,6 +9,21 @@ out under **Breaking** with what to do about it.
 
 ## [Unreleased]
 
+## [0.32.0] — 2027-01-01
+
+### Added
+
+- A session says which machine it ran on: `host`, from the `X-Cairn-Host` the CLI already sends
+  (nothing with `CAIRN_SHARE_LOCATION=off`; sessions recorded before this have none). `cairn session
+  list` has a `host` column and takes `--host` and `--since` (`24h`, `7d` or an ISO instant). API:
+  `host` and `updatedAt` on each result of `GET /api/v1/sessions`, and a `host` filter. Migration 106.
+
+### Fixed
+
+- `cairn session list`, its API and the Sessions page put what was last active first. Sessions that were
+  never closed came before everything done today, however old. One with no end now sorts and shows by its
+  last activity, marked `ongoing`; `next` cursors and links from before still work.
+
 ## [0.31.1] — 2027-01-01
 
 ### Fixed
@@ -2742,7 +2757,8 @@ which it became something somebody else could reasonably run.
   vitals, sweep transcripts from runtimes that have no session-end event.
 - Backup and restore-drill scripts, because an untested backup is not a backup.
 
-[Unreleased]: https://github.com/montytorr/cairn/compare/v0.31.1...HEAD
+[Unreleased]: https://github.com/montytorr/cairn/compare/v0.32.0...HEAD
+[0.32.0]: https://github.com/montytorr/cairn/compare/v0.31.1...v0.32.0
 [0.31.1]: https://github.com/montytorr/cairn/compare/v0.31.0...v0.31.1
 [0.31.0]: https://github.com/montytorr/cairn/compare/v0.30.1...v0.31.0
 [0.30.1]: https://github.com/montytorr/cairn/compare/v0.30.0...v0.30.1

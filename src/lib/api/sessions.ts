@@ -28,12 +28,12 @@ import { isCompanySession, resolveSessionJoins, scheduleRowId, writeSessionJoins
 const COLUMNS =
   'id, external_id, platform_source, agent_id, cwd, project_id, started_at, ended_at, ' +
   'request, learned, completed, next_steps, files, task_refs, tool_calls, scheduled, stub, schedule_key, schedule_runs, ' +
-  'memory_source, created_at, updated_at'
+  'memory_source, host, created_at, updated_at'
 
 export type SessionRow = {
   id: string
   /** Full DB timestamp precision for keyset pagination (JS Date loses microseconds). */
-  cursor_ended_at?: string | null
+  cursor_at?: string | null
   external_id: string
   platform_source: string
   agent_id: string | null
@@ -54,6 +54,8 @@ export type SessionRow = {
   schedule_key?: string | null
   schedule_runs?: string[]
   memory_source?: string | null
+  /** The machine that recorded it (X-Cairn-Host), when it said. */
+  host?: string | null
   created_at: string
   updated_at: string
 }
@@ -374,6 +376,8 @@ export const upsertSession = async (actor: Actor, raw: SessionUpsert) => {
     stub,
     schedule_key: input.scheduleKey ?? null,
     schedule_runs: collapse ? [input.externalId] : [],
+    // Left out when unknown: the upsert sets every column it is given, and null would erase it.
+    ...(actor.host ? { host: actor.host } : {}),
   }
 
   let data: SessionRow
@@ -429,7 +433,8 @@ const upsertScheduleRow = async (row: Record<string, unknown>): Promise<SessionR
          schedule_runs = array(select distinct r from unnest(sessions.schedule_runs || excluded.schedule_runs) r order by r),
          scheduled = true,
          stub = sessions.stub or excluded.stub,
-         memory_source = coalesce(sessions.memory_source, excluded.memory_source)
+         memory_source = coalesce(sessions.memory_source, excluded.memory_source),
+         host = coalesce(excluded.host, sessions.host)
        where sessions.owner_user_id = excluded.owner_user_id
        returning ${COLUMNS}`,
       values,
@@ -441,15 +446,18 @@ const upsertScheduleRow = async (row: Record<string, unknown>): Promise<SessionR
   }
 }
 
-/** A total-order cursor; NULL (ongoing) rows precede ended rows. */
-export const sessionCursor = (row: Pick<SessionRow, 'ended_at' | 'id' | 'cursor_ended_at'>): string =>
-  Buffer.from(JSON.stringify([row.cursor_ended_at ?? row.ended_at, row.id])).toString('base64url')
+/** When a session ended, or was last touched while it has no end: what the list is ordered by. */
+const LAST_ACTIVITY = 'coalesce(ended_at, updated_at)'
 
-const parseSessionCursor = (value: string): { endedAt: string | null; id: string } => {
+/** A total-order cursor over (last activity, id). */
+export const sessionCursor = (row: Pick<SessionRow, 'ended_at' | 'updated_at' | 'id' | 'cursor_at'>): string =>
+  Buffer.from(JSON.stringify([row.cursor_at ?? row.ended_at ?? row.updated_at, row.id])).toString('base64url')
+
+const parseSessionCursor = (value: string): { at: string | null; id: string } => {
   // Links issued before keyset pagination carried only the end timestamp.
   // The zero UUID preserves their old strictly-before behavior.
   if (/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(value)) {
-    return { endedAt: value, id: '00000000-0000-0000-0000-000000000000' }
+    return { at: value, id: '00000000-0000-0000-0000-000000000000' }
   }
   let decoded: unknown
   try {
@@ -464,7 +472,7 @@ const parseSessionCursor = (value: string): { endedAt: string | null; id: string
     !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(decoded[1])) {
     throw new Error('Invalid session cursor')
   }
-  return { endedAt: decoded[0], id: decoded[1] }
+  return { at: decoded[0], id: decoded[1] }
 }
 
 export const listSessions = async (
@@ -477,6 +485,8 @@ export const listSessions = async (
     platform?: string
     /** Real work only: no scheduled run, no company stub, nothing Cairn OS wrote (COS-2417). */
     real?: boolean
+    /** The machine that recorded it, as it names itself. */
+    host?: string
     /** Ended (or last touched) at or after this instant. */
     since?: string
     /** One session: the start of its id, or the runtime's whole session id. */
@@ -496,7 +506,8 @@ export const listSessions = async (
   if (filters.agent) clauses.push(`agent_id = ${bind(filters.agent)}`)
   if (filters.platform) clauses.push(`platform_source = ${bind(filters.platform)}`)
   if (filters.real) clauses.push('not scheduled and not stub and memory_source is null')
-  if (filters.since) clauses.push(`coalesce(ended_at, updated_at) >= ${bind(filters.since)}`)
+  if (filters.since) clauses.push(`${LAST_ACTIVITY} >= ${bind(filters.since)}`)
+  if (filters.host) clauses.push(`host = ${bind(filters.host)}`)
   if (filters.id) clauses.push(`(starts_with(id::text, ${bind(filters.id.toLowerCase())}) or external_id = ${bind(filters.id)})`)
   if (filters.project) {
     const projectId = await projectIdForKey(_userId, filters.project)
@@ -505,20 +516,18 @@ export const listSessions = async (
   }
   if (filters.before) {
     const cursor = parseSessionCursor(filters.before)
-    if (cursor.endedAt === null) {
-      // All remaining live rows, then the entire ended portion of the timeline.
-      clauses.push(`((ended_at is null and id < ${bind(cursor.id)}) or ended_at is not null)`)
-    } else {
-      const ended = bind(cursor.endedAt)
-      const id = bind(cursor.id)
-      clauses.push(`(ended_at < ${ended} or (ended_at = ${ended} and id < ${id}))`)
-    }
+    const id = bind(cursor.id)
+    // A null came from the order that put open sessions first: go on from where that session is now.
+    const at = cursor.at === null
+      ? `coalesce((select ${LAST_ACTIVITY} from sessions where id = ${id}::uuid), 'infinity')`
+      : `${bind(cursor.at)}::timestamptz`
+    clauses.push(`(${LAST_ACTIVITY}, id) < (${at}, ${id}::uuid)`)
   }
 
   const where = clauses.length ? ` where ${clauses.join(' and ')}` : ''
   const { rows } = await pool().query<SessionRow>(
-    `select ${COLUMNS}, to_char(ended_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as cursor_ended_at
-     from sessions${where} order by ended_at desc nulls first, id desc limit ${bind(filters.limit)}`,
+    `select ${COLUMNS}, to_char(${LAST_ACTIVITY} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as cursor_at
+     from sessions${where} order by ${LAST_ACTIVITY} desc, id desc limit ${bind(filters.limit)}`,
     values,
   )
   return normalizeDatabaseValue(rows) as SessionRow[]

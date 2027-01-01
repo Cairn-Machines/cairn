@@ -514,7 +514,8 @@ and `--resolution -` read from stdin, so long markdown stays off argv.
 | `cairn entities` · `cairn entities assign\|unassign <key> --project A,B` · `cairn entities rename <key>` | Groupings a fact can be true of |
 | **Sessions and upkeep** | |
 | `cairn session show <ref>` | One session whole: what was asked, learned and done, what comes next, its files. The ref is the one `cairn check` prints (`2026-12-31/ab12cd34`); `cairn show` takes it too |
-| `cairn session list` · `cairn session checkpoint\|end --id <id>` | The episodic record; `checkpoint` records progress without ending it |
+| `cairn session list [--since 24h] [--host H]` | Recent sessions, last active first, with the machine each ran on; one with no end shows its last activity as `ongoing`. `--since` takes `24h`, `7d` or an ISO instant |
+| `cairn session checkpoint\|end --id <id>` | The episodic record; `checkpoint` records progress without ending it |
 | `cairn reconcile` | Release claims that went quiet for two hours (`doing` goes back to `todo`): your own, or the whole workspace under the `maintenance` key (the scheduled job) |
 | `cairn vitals [--all]` | Is the memory still being written, against the week before, and what looks wrong: claims with no genuine activity past 2h and 24h, whether the reaper released anything in 7 days, sessions and their summarised share per runtime and host, knowledge never verified. `--all` adds whether it is being *read*: searches, how many widened or came back empty, tasks filed without checking first, and each recent `asked for, not held: <slug>`. `--notify <ref>` posts the findings as a note on that task, and stays silent when there are none |
 | `cairn --version` | This CLI, the server, and whether they match |
@@ -625,7 +626,7 @@ script otherwise. When nothing can order the two, it says only that they differ.
 Requests also carry **`x-cairn-host`**, the machine's hostname (`CAIRN_HOST` overrides
 it). Key names are per runtime, not per machine, so a laptop and a server write the same
 actor string. The actor is left alone, because it is what the whole history joins on, and
-the host is recorded beside it in each activity event's `data`. It is self-reported: a
+the host is recorded beside it in each activity event's `data` and on each session. It is self-reported: a
 diagnostic, never an authorization input.
 
 ### Keeping a machine's layout private — `CAIRN_SHARE_LOCATION=off`

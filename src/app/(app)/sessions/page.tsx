@@ -54,7 +54,8 @@ const SessionsPage = async ({
 
   const items: SessionItem[] = rows.map((r) => ({
     id: r.id,
-    endedAt: r.ended_at,
+    at: r.ended_at ?? r.updated_at,
+    ongoing: !r.ended_at,
     agent: r.agent_id,
     platform: r.platform_source,
     project: r.project_id ? (projectKeys.get(r.project_id) ?? null) : null,

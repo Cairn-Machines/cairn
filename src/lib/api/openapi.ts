@@ -1373,12 +1373,16 @@ export const openapiSpec = () => ({
     '/sessions': {
       get: {
         summary: 'What happened, newest first',
+        description:
+          'Ordered by last activity: `endedAt`, or `updatedAt` while a session has no end. `host` is the machine ' +
+          'that recorded it (`X-Cairn-Host`), null when it did not say.',
         parameters: [
           { name: 'project', in: 'query', schema: { type: 'string' } },
           { name: 'cwd', in: 'query', schema: { type: 'string' } },
+          { name: 'host', in: 'query', schema: { type: 'string' }, description: 'Recorded by this machine, exact name.' },
           { name: 'platform', in: 'query', schema: { type: 'string', enum: ['claude', 'codex', 'openclaw', 'other'] } },
           { name: 'real', in: 'query', schema: { type: 'string', enum: ['1'] }, description: 'Real work only (not scheduled, not a stub, not written by Cairn OS): Cairn OS\'s server keys only (runtime cairn or cairn-sync), for its memory backfill.' },
-          { name: 'since', in: 'query', schema: { type: 'string', format: 'date-time' } },
+          { name: 'since', in: 'query', schema: { type: 'string', format: 'date-time' }, description: 'Last active at or after this instant.' },
           { name: 'before', in: 'query', schema: { type: 'string' }, description: 'The `next` cursor of the previous page.' },
           { name: 'limit', in: 'query', schema: { type: 'integer', default: 20, maximum: 100 } },
         ],
