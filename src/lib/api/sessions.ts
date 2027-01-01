@@ -479,6 +479,8 @@ export const listSessions = async (
     real?: boolean
     /** Ended (or last touched) at or after this instant. */
     since?: string
+    /** One session: the start of its id, or the runtime's whole session id. */
+    id?: string
     limit: number
     /** Keyset cursor for the timeline: rows strictly older than this. */
     before?: string
@@ -495,6 +497,7 @@ export const listSessions = async (
   if (filters.platform) clauses.push(`platform_source = ${bind(filters.platform)}`)
   if (filters.real) clauses.push('not scheduled and not stub and memory_source is null')
   if (filters.since) clauses.push(`coalesce(ended_at, updated_at) >= ${bind(filters.since)}`)
+  if (filters.id) clauses.push(`(starts_with(id::text, ${bind(filters.id.toLowerCase())}) or external_id = ${bind(filters.id)})`)
   if (filters.project) {
     const projectId = await projectIdForKey(_userId, filters.project)
     if (!projectId) return []
