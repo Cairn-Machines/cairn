@@ -9,6 +9,13 @@ out under **Breaking** with what to do about it.
 
 ## [Unreleased]
 
+## [0.30.1] — 2027-01-01
+
+### Fixed
+
+- The deploy's image build type-checks again: `.dockerignore` left out `.github/scripts`, which a test
+  imports, so 0.30.0 never deployed. A test now checks the build context holds what the sources import.
+
 ## [0.30.0] — 2027-01-01
 
 ### Added
@@ -2709,7 +2716,8 @@ which it became something somebody else could reasonably run.
   vitals, sweep transcripts from runtimes that have no session-end event.
 - Backup and restore-drill scripts, because an untested backup is not a backup.
 
-[Unreleased]: https://github.com/montytorr/cairn/compare/v0.30.0...HEAD
+[Unreleased]: https://github.com/montytorr/cairn/compare/v0.30.1...HEAD
+[0.30.1]: https://github.com/montytorr/cairn/compare/v0.30.0...v0.30.1
 [0.30.0]: https://github.com/montytorr/cairn/compare/v0.29.0...v0.30.0
 [0.29.0]: https://github.com/montytorr/cairn/compare/v0.28.2...v0.29.0
 [0.28.2]: https://github.com/montytorr/cairn/compare/v0.28.1...v0.28.2
