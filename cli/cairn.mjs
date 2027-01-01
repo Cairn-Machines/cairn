@@ -5648,6 +5648,50 @@ const reviewProposals = async () => {
 
 const yesterday = () => new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)
 
+/**
+ * The other instances `check` also searches: with `"lookup": "all"` in
+ * instances.json, work on one instance and private matters on another are both
+ * looked up (CAIRN-470). An instance named on purpose is the only one read, and
+ * a project belongs to one instance.
+ */
+const lookupInstances = () => {
+  if (!INSTANCES || INSTANCES.error || INSTANCES.raw.lookup !== 'all' || !INSTANCE.name) return []
+  if (requestedInstance().name || flags.project) return []
+  return Object.keys(INSTANCES.instances).filter((name) => name !== INSTANCE.name)
+}
+
+/** One `check` on another instance, under that instance's own key. A failure is said, never fatal. */
+const checkOn = (name, extra, stdout) => {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !['CAIRN_API_KEY', 'CAIRN_BASE_URL', 'CAIRN_INSTANCE'].includes(k)))
+  const passed = ['type', 'kinds', 'assignee'].flatMap((k) => (flags[k] ? [`--${k}=${flags[k]}`] : []))
+  if (flags.tasks) passed.push('--tasks')
+  const result = spawnSync(process.execPath, [process.argv[1], 'check', positional[0], ...passed, ...extra, '--instance', name], {
+    env, stdio: ['ignore', stdout, 'inherit'], encoding: 'utf8', timeout: 30_000, maxBuffer: 16 * 1024 * 1024,
+  })
+  if (result.status === 0) return result
+  process.stderr.write(`cairn: ${name} could not be searched (exit ${result.status ?? result.signal}), so what it holds is not shown\n`)
+  return null
+}
+
+const tellMatches = (results) => {
+  if (results.length === 0) {
+    process.stderr.write('nothing found — this subject looks new\n')
+    return
+  }
+
+  // Widening only happens when the precise query came back thin, so a result
+  // set that is entirely loose means nothing actually matched the subject.
+  // Without saying so, twenty plausible-looking rows read as prior work.
+  const loose = results.filter((r) => r.loose).length
+  if (loose === results.length) {
+    process.stderr.write(
+      `no precise match — all ${loose} rows are loose word overlaps, so treat this subject as new unless one genuinely fits\n`,
+    )
+  } else if (loose > 0) {
+    process.stderr.write(`${results.length - loose} precise, ${loose} loose\n`)
+  }
+}
+
 const commands = {
   async check() {
     const q = need(positional[0], 'usage: cairn check "<subject>"')
@@ -5660,6 +5704,19 @@ const commands = {
     // tasks only.
     if (flags.assignee) params.set('assignee', flags.assignee)
     const data = await request('GET', `/api/v1/search?${params}`)
+    const others = lookupInstances()
+    if (FORMAT !== 'tsv' && others.length) {
+      data.results = (data.results ?? []).map((r) => ({ ...r, instance: INSTANCE.name }))
+      for (const name of others) {
+        const found = checkOn(name, ['--json'], 'pipe')
+        if (!found) continue
+        try {
+          data.results.push(...(JSON.parse(found.stdout).results ?? []).map((r) => ({ ...r, instance: name })))
+        } catch {
+          process.stderr.write(`cairn: ${name} gave no readable answer, so these results are ${INSTANCE.name} only\n`)
+        }
+      }
+    }
     // The exact-ref hit, when the ref asked for used a retired key: said before
     // the table, so "AC-113" coming back as HOL-113 is not a mystery.
     for (const r of data.results ?? []) {
@@ -5690,24 +5747,13 @@ const commands = {
       columns: ['kind', 'ref', 'status', 'type', 'answered', 'tokens', 'title', 'url'],
     })
     if (FORMAT !== 'tsv') return
-
-    if (data.results.length === 0) {
-      process.stderr.write('nothing found — this subject looks new\n')
-      return
-    }
-
-    // Widening only happens when the precise query came back thin, so a result
-    // set that is entirely loose means nothing actually matched the subject.
-    // Without saying so, twenty plausible-looking rows read as prior work.
-    const loose = data.results.filter((r) => r.loose).length
-    if (loose === data.results.length) {
-      process.stderr.write(
-        `no precise match — all ${loose} rows are loose word overlaps, so treat this subject as new unless one genuinely fits\n`,
-      )
-    } else if (loose > 0) {
-      process.stderr.write(`${data.results.length - loose} precise, ${loose} loose\n`)
+    tellMatches(data.results)
+    for (const name of others) {
+      process.stdout.write(`\n== also on ${name} (read one with --instance ${name}) ==\n`)
+      checkOn(name, [], 'inherit')
     }
   },
+
 
   async list() {
     // `--subject LAB-12` is the Lab's todos of that subject; with a project it

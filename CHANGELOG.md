@@ -9,6 +9,13 @@ out under **Breaking** with what to do about it.
 
 ## [Unreleased]
 
+### Added
+
+- `cairn check` searches every instance of a machine whose `instances.json` says
+  `"lookup": "all"`, each section named (CAIRN-470).
+- `privateSessions` in `~/.cairn/config.json` records a private session on the instance it
+  names, whatever its directory's route (CAIRN-470).
+
 ### Changed
 
 - CI's check job runs on every push to main again, even when a pull request already passed the same tree: it is the
