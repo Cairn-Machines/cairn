@@ -121,7 +121,7 @@ const fileEnv = (path) => {
  * old was found writing under the wrong identity exactly once, which was
  * enough.
  */
-const VERSION = '0.30.0'
+const VERSION = '0.30.1'
 
 /**
  * Which Cairn this command talks to, on a machine that uses more than one.
