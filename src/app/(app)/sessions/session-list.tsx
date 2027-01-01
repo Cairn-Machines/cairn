@@ -12,7 +12,9 @@ import type { DayGroup } from '@/lib/session-grouping'
 
 export type SessionItem = {
   id: string
-  endedAt: string | null
+  /** When it ended, or its last activity while `ongoing`. */
+  at: string
+  ongoing: boolean
   agent: string | null
   platform: string
   project: string | null
@@ -78,8 +80,13 @@ const Row = ({ item }: { item: SessionItem }) => {
           aria-hidden
         />
         <span className="text-fg-subtle w-[2.625rem] shrink-0 font-mono text-meta tabular-nums">
-          {item.endedAt ? timeOfDay(item.endedAt) : '—'}
+          {timeOfDay(item.at)}
         </span>
+        {item.ongoing && (
+          <span className="text-fg-subtle shrink-0 text-meta" title="No end recorded; the time is its last activity">
+            ongoing
+          </span>
+        )}
         {/* A hairline ring so the initials disc reads as a crisp token on the
             dark ground rather than a soft blot. */}
         <span className="ring-border-strong inline-flex shrink-0 rounded-full ring-1">

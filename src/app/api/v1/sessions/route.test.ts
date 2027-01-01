@@ -1,12 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ authenticate: vi.fn(), upsert: vi.fn() }))
+const mocks = vi.hoisted(() => ({ authenticate: vi.fn(), upsert: vi.fn(), list: vi.fn() }))
 vi.mock('@/lib/api/auth', () => ({ authenticate: mocks.authenticate }))
 vi.mock('@/lib/api/sessions', () => ({
   upsertSession: mocks.upsert,
-  listSessions: vi.fn(),
+  listSessions: mocks.list,
+  sessionCursor: () => 'next',
 }))
-import { POST } from './route'
+import { GET, POST } from './route'
 
 const post = (body: object) => POST(new Request('https://cairn.example.test/api/v1/sessions', {
   method: 'POST', headers: { authorization: 'Bearer test', 'Content-Type': 'application/json' },
@@ -45,5 +46,32 @@ describe('session POST ongoing contract', () => {
   it('still defaults an omitted ongoing flag to the end path', async () => {
     await post({ externalId: 'agent:example' })
     expect(mocks.upsert.mock.calls[0]?.[1]).toMatchObject({ ongoing: false, checkpointHeld: true })
+  })
+})
+
+describe('session GET', () => {
+  const get = (query: string) => GET(new Request(`https://cairn.example.test/api/v1/sessions?${query}`, {
+    headers: { authorization: 'Bearer test' },
+  }), { params: Promise.resolve({}) })
+
+  beforeEach(() => {
+    mocks.authenticate.mockReset().mockResolvedValue({
+      userId: 'user', actorId: 'agent', role: 'member', rateKey: `list-${Math.random()}`,
+      actorType: 'agent', userDisplayName: 'Agent', sessionId: null,
+    })
+    mocks.list.mockReset().mockResolvedValue([])
+  })
+
+  it('filters on host and returns it with the last activity', async () => {
+    mocks.list.mockResolvedValueOnce([
+      { id: 'one', host: 'desk', ended_at: null, updated_at: '2027-01-01T10:00:00.000Z' },
+      { id: 'two', ended_at: '2027-01-01T09:00:00.000Z', updated_at: '2027-01-01T09:00:00.000Z' },
+    ])
+    const response = await get('host=desk')
+    expect(mocks.list.mock.calls[0]?.[1]).toMatchObject({ host: 'desk' })
+    expect((await response.json()).data.results).toMatchObject([
+      { id: 'one', host: 'desk', endedAt: null, updatedAt: '2027-01-01T10:00:00.000Z' },
+      { id: 'two', host: null },
+    ])
   })
 })

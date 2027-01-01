@@ -9,6 +9,19 @@ out under **Breaking** with what to do about it.
 
 ## [Unreleased]
 
+### Added
+
+- A session says which machine it ran on: `host`, from the `X-Cairn-Host` the CLI already sends
+  (nothing with `CAIRN_SHARE_LOCATION=off`; sessions recorded before this have none). `cairn session
+  list` has a `host` column and takes `--host` and `--since` (`24h`, `7d` or an ISO instant). API:
+  `host` and `updatedAt` on each result of `GET /api/v1/sessions`, and a `host` filter. Migration 106.
+
+### Fixed
+
+- `cairn session list`, its API and the Sessions page put what was last active first. Sessions that were
+  never closed came before everything done today, however old. One with no end now sorts and shows by its
+  last activity, marked `ongoing`; `next` cursors and links from before still work.
+
 ## [0.31.1] — 2027-01-01
 
 ### Fixed

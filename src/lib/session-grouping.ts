@@ -24,10 +24,10 @@ export type DayGroup<T> = { day: string; rows: T[] }
  * once a day's run ends it never recurs, so there is no need to sort groups
  * afterwards.
  */
-export const groupByDay = <T extends { endedAt: string | null }>(rows: T[]): DayGroup<T>[] => {
+export const groupByDay = <T extends { at: string }>(rows: T[]): DayGroup<T>[] => {
   const groups: DayGroup<T>[] = []
   for (const row of rows) {
-    const day = row.endedAt ? dayKey(row.endedAt) : 'No end time recorded'
+    const day = dayKey(row.at)
     const current = groups.at(-1)
     if (current && current.day === day) current.rows.push(row)
     else groups.push({ day, rows: [row] })

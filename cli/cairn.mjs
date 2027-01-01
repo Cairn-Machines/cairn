@@ -1238,13 +1238,13 @@ const KNOWN_FLAGS = new Set([
   'branch', 'budget', 'category', 'clear', 'color', 'completed', 'conclusion', 'cos-refs',
   'confirm', 'cwd', 'dangling', 'day', 'default', 'days', 'depth', 'description', 'detach-todos', 'dir', 'dry-run',
   'due', 'duplicate-of', 'duration-ms', 'entity', 'exit-code', 'expires', 'external-ref', 'external-url', 'file', 'files', 'folder',
-  'force', 'force-empty', 'full', 'gaps', 'global', 'help', 'history', 'hours', 'id', 'instance',
+  'force', 'force-empty', 'full', 'gaps', 'global', 'help', 'history', 'host', 'hours', 'id', 'instance',
   'json', 'keep', 'key', 'kind', 'kinds', 'label', 'learned', 'limit', 'link', 'maintenance', 'max-parents',
   'message', 'mine', 'name', 'next', 'no-checkpoint', 'no-herdr', 'no-hooks', 'no-jobs', 'no-model', 'no-parent', 'no-resolve',
   'no-skill', 'no-start', 'notify', 'older',
   'orphans', 'output', 'override-claim', 'owner', 'parent', 'person', 'platform', 'position', 'pretty', 'priority', 'project',
   'reason', 'rel', 'related', 'remote', 'repo', 'request', 'resolution', 'run', 'run-url', 'runner', 'runtimes', 'scheduled', 'scope', 'seat',
-  'schedule-key', 'session', 'show-toplevel', 'skip-unkeyed', 'slug', 'source', 'stage', 'start', 'started', 'state', 'states', 'status', 'stub', 'subject', 'summary',
+  'schedule-key', 'session', 'show-toplevel', 'since', 'skip-unkeyed', 'slug', 'source', 'stage', 'start', 'started', 'state', 'states', 'status', 'stub', 'subject', 'summary',
   'superseded', 'superseded-by', 'sweep', 'tag', 'task', 'tasks', 'title', 'to', 'tool-calls',
   'type', 'undo', 'unused', 'unverify', 'url', 'verified', 'version',
 ])
@@ -3634,7 +3634,9 @@ const HELP = `cairn — agent-first task tracker and shared memory
                                    without a successor it deletes, and refuses while
                                    live entries [[reference]] it; --allow-dangling
                                    deletes anyway and leaves those references dangling
-    cairn session list             recent sessions
+    cairn session list [--since 24h] [--host H] [--project K] [--cwd D] [--limit N]
+                                   last active first; --since takes 24h, 7d or an ISO instant,
+                                   --host a machine as the host column names it
     cairn session show <ref>       one session whole: asked, learned, done, next, files;
                                    the ref check prints (2026-12-31/ab12cd34), or its id
     cairn session checkpoint --id <id>  upsert ongoing session, do not checkpoint held tasks
@@ -5716,6 +5718,17 @@ const tellMatches = (results) => {
   } else if (loose > 0) {
     process.stderr.write(`${results.length - loose} precise, ${loose} loose\n`)
   }
+}
+
+/** `24h`, `7d` or an ISO instant, as the instant the API takes. */
+const sinceFlag = () => {
+  const hint = ': 24h, 7d or an ISO instant such as 2027-01-01T08:00:00Z'
+  const value = valueFlag('since', hint)
+  if (value === undefined) return undefined
+  const [, n, unit] = /^(\d{1,5})([hd])$/.exec(value) ?? []
+  const at = n ? Date.now() - Number(n) * (unit === 'h' ? 3_600_000 : 86_400_000)
+    : /^\d{4}-\d\d-\d\dT/.test(value) ? Date.parse(value) : NaN
+  return Number.isNaN(at) ? die(`--since cannot read "${value}"${hint}`) : new Date(at).toISOString()
 }
 
 /** A session's ref is only its day, so the start of its id is added: `cairn show` opens the whole. */
@@ -9211,19 +9224,26 @@ const commands = {
       if (flags.project) params.set('project', flags.project)
       if (flags.cwd && SHARE_LOCATION) params.set('cwd', flags.cwd)
       if (flags.limit) params.set('limit', flags.limit)
+      const since = sinceFlag()
+      if (since) params.set('since', since)
+      const host = valueFlag('host', ': a machine, as the host column names it')
+      if (host) params.set('host', host)
       const data = await request('GET', `/api/v1/sessions?${params}`)
+      // A server from before this filter ignores it and answers with every machine's sessions.
+      if (host && data.results.some((r) => r.host !== host)) die('this server does not know --host yet; list without it')
       return emit(data, {
         // What came of it, not only what was asked. A list of requests is a
         // list of intentions; the reason to keep a session is the answer.
         rows: (d) => d.results.map((r) => ({
-          ended: localStamp(r.endedAt),
+          ended: r.endedAt ? localStamp(r.endedAt) : `${localStamp(r.updatedAt)} ongoing`.trim(),
+          host: r.host ?? '',
           agent: r.agent ?? r.platform,
           files: r.files,
           tasks: (r.taskRefs ?? []).join(','),
           request: truncate(r.request ?? (r.scheduled ? 'scheduled run' : ''), 44),
           outcome: truncate(r.completed ?? r.learned ?? '', 52),
         })),
-        columns: ['ended', 'agent', 'files', 'tasks', 'request', 'outcome'],
+        columns: ['ended', 'host', 'agent', 'files', 'tasks', 'request', 'outcome'],
       })
     }
 
