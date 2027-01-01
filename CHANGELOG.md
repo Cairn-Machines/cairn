@@ -9,6 +9,23 @@ out under **Breaking** with what to do about it.
 
 ## [Unreleased]
 
+## [0.31.1] — 2027-01-01
+
+### Fixed
+
+- One wrong reference no longer costs the dream its whole night (COS-2411). An episode, link or
+  proposal that names a session, task or entry outside the night's plan, an episode citing over
+  40 sessions and tasks, or a link of a type the dream may not write, is dropped, listed and
+  counted (`outsidePlan`), and the rest is written. When anything was dropped the model's own
+  journal is not stored, only the count. A partial night claims its day, so what was dropped is
+  not dreamed again; a night with nothing valid left is refused and can be.
+- The scheduled `dream` and `memory-review` jobs no longer fail every night on an instance
+  whose `env` has no entry for their own key. It is reported as `not set up` and does not fail
+  the run, and no other key is borrowed for it. An entry that is empty, or a key the server
+  refuses, is named with the server's reason and fails the run, after the other instances have
+  run. `--all-instances` implies it, so a job installed earlier needs no change; for one
+  instance it is `--skip-unkeyed`, without which both still refuse.
+
 ## [0.31.0] — 2027-01-01
 
 ### Added
@@ -49,18 +66,10 @@ out under **Breaking** with what to do about it.
 
 ### Fixed
 
-- One wrong reference no longer costs the dream its whole night (COS-2411). An episode, link or
-  proposal that names a session, task or entry outside the night's plan, an episode citing over
-  40 sessions and tasks, or a link of a type the dream may not write, is dropped, listed and
-  counted (`outsidePlan`), and the rest is written. When anything was dropped the model's own
-  journal is not stored, only the count. A partial night claims its day, so what was dropped is
-  not dreamed again; a night with nothing valid left is refused and can be.
 - The scheduled `dream` and `memory-review` jobs no longer fail every night on an instance
-  whose `env` has no entry for their own key. It is reported as `not set up` and does not fail
-  the run, and no other key is borrowed for it. An entry that is empty, or a key the server
-  refuses, is named with the server's reason and fails the run, after the other instances have
-  run. `--all-instances` implies it, so a job installed earlier needs no change; for one
-  instance it is `--skip-unkeyed`, without which both still refuse.
+  this machine holds no key of theirs for. They pass `--skip-unkeyed`: such an instance is
+  skipped in one line and counts as a success (for the dream, also one whose key the server
+  does not know as maintenance). Run by hand without the flag, both still refuse as before.
 - Re-running `install-cron.mjs` (as `cairn setup --maintenance` does on every upgrade) keeps
   the environment settings and `--notify` an installed job was given and this run was not,
   such as `CAIRN_DREAM_MODEL`, instead of dropping them silently.
@@ -2733,7 +2742,8 @@ which it became something somebody else could reasonably run.
   vitals, sweep transcripts from runtimes that have no session-end event.
 - Backup and restore-drill scripts, because an untested backup is not a backup.
 
-[Unreleased]: https://github.com/montytorr/cairn/compare/v0.31.0...HEAD
+[Unreleased]: https://github.com/montytorr/cairn/compare/v0.31.1...HEAD
+[0.31.1]: https://github.com/montytorr/cairn/compare/v0.31.0...v0.31.1
 [0.31.0]: https://github.com/montytorr/cairn/compare/v0.30.1...v0.31.0
 [0.30.1]: https://github.com/montytorr/cairn/compare/v0.30.0...v0.30.1
 [0.30.0]: https://github.com/montytorr/cairn/compare/v0.29.0...v0.30.0
