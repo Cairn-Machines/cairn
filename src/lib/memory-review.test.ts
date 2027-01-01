@@ -43,7 +43,7 @@ const OPEN = [
 ]
 
 /** GET proposals answers `lists` in turn (the last one again after that). */
-const serve = (lists: unknown[][], seen: Seen[], { forbidDream = false } = {}) =>
+const serve = (lists: unknown[][], seen: Seen[], { refuse }: { refuse?: { status: number; code: string; error: string } } = {}) =>
   new Promise<string>((resolve) => {
     let calls = 0
     const server = createServer((req, res) => {
@@ -54,9 +54,9 @@ const serve = (lists: unknown[][], seen: Seen[], { forbidDream = false } = {}) =
         if (raw) try { entry.body = JSON.parse(raw) } catch { /* not json */ }
         seen.push(entry)
         let data: unknown = null
-        if (forbidDream && req.url?.startsWith('/api/v1/memory/dream/plan')) {
-          res.writeHead(403, { 'content-type': 'application/json' })
-          res.end(JSON.stringify({ success: false, error: 'The dream runs under the maintenance key only.', code: 'forbidden' }))
+        if (refuse) {
+          res.writeHead(refuse.status, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ success: false, error: refuse.error, code: refuse.code }))
           return
         }
         if (req.method === 'GET' && req.url === '/api/v1/memory/proposals') {
@@ -73,6 +73,9 @@ const serve = (lists: unknown[][], seen: Seen[], { forbidDream = false } = {}) =
     servers.push(server)
     server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${(server.address() as { port: number }).port}`))
   })
+
+const FORBIDDEN = { status: 403, code: 'forbidden', error: 'The dream runs under the maintenance key only.' }
+const UNAUTHORIZED = { status: 401, code: 'unauthorized', error: 'Provide a bearer API key or sign in.' }
 
 const REPORT = [
   '<report>',
@@ -321,23 +324,42 @@ describe('--skip-unkeyed, what the schedule passes', () => {
     expect(r.code).toBe(3)
   })
 
-  it('skips the dream where there is no key at all, and where the server knows the key as something else', async () => {
+  it('goes by the absent entry alone, and borrows no other key, in the file or the environment', async () => {
     const seen: Seen[] = []
-    const base = await serve([OPEN], seen, { forbidDream: true })
-    const none = await machine(base, 'CAIRN_API_KEY_CLAUDE_CODE=k-claude')
-    const bare = await run(['dream', '--skip-unkeyed'], none.home, { CAIRN_AGENT: 'maintenance' })
-    expect(bare.code).toBe(0)
-    expect(bare.stdout).toContain('not set up: no CAIRN_API_KEY_MAINTENANCE')
+    const base = await serve([OPEN], seen)
+    const m = await machine(base, 'CAIRN_API_KEY=k-plain\nCAIRN_API_KEY_CLAUDE_CODE=k-claude')
+    for (const [args, agent, entry] of [
+      [['dream'], 'maintenance', 'CAIRN_API_KEY_MAINTENANCE'],
+      [['memory', 'verify'], 'memory-review', 'CAIRN_API_KEY_MEMORY_REVIEW'],
+    ] as const) {
+      for (const ambient of [{}, { CAIRN_API_KEY: 'k-ambient' }] as Record<string, string>[]) {
+        const r = await run([...args, '--skip-unkeyed'], m.home, { CAIRN_AGENT: agent, ...ambient })
+        expect(r.stdout).toContain(`not set up: no ${entry} in ~/.cairn/env`)
+        expect(r.code).toBe(0)
+      }
+    }
     expect(seen).toEqual([])
+    // Without the flag the borrowing refusal stands.
+    expect((await run(['dream'], m.home, { CAIRN_AGENT: 'maintenance' })).code).toBe(3)
+  })
 
-    const wrong = await machine(base, 'CAIRN_API_KEY_MAINTENANCE=k-not-really')
-    const skipped = await run(['dream', '--skip-unkeyed'], wrong.home, { CAIRN_AGENT: 'maintenance' })
-    expect(skipped.code).toBe(0)
-    expect(skipped.stdout).toContain("is not this instance's maintenance key (The dream runs under the maintenance key only.)")
-    // Asked for by hand, without the flag, the same refusal is still an error.
-    const asked = await run(['dream'], wrong.home, { CAIRN_AGENT: 'maintenance' })
-    expect(asked.code).toBe(1)
-    expect(asked.stderr).toContain('The dream runs under the maintenance key only.')
+  it('fails on an entry that is there and empty, or a file it cannot read', async () => {
+    const seen: Seen[] = []
+    const base = await serve([OPEN], seen)
+    const m = await machine(base, 'CAIRN_API_KEY=k-plain\nCAIRN_API_KEY_MAINTENANCE=\nCAIRN_API_KEY_MEMORY_REVIEW=')
+    const dream = await run(['dream', '--skip-unkeyed'], m.home, { CAIRN_AGENT: 'maintenance' })
+    expect(dream.code).toBe(3)
+    expect(dream.stderr).toContain('CAIRN_API_KEY_MAINTENANCE in ~/.cairn/env is empty')
+    const review = await run(['memory', 'verify', '--skip-unkeyed'], m.home, { CAIRN_AGENT: 'memory-review' })
+    expect(review.code).toBe(3)
+    expect(review.stderr).toContain('CAIRN_API_KEY_MEMORY_REVIEW in ~/.cairn/env is empty')
+
+    await rm(join(m.home, '.cairn', 'env'))
+    await mkdir(join(m.home, '.cairn', 'env')) // unreadable as a file, for root too
+    const unread = await run(['dream', '--skip-unkeyed'], m.home, { CAIRN_AGENT: 'maintenance' })
+    expect(unread.code).toBe(3)
+    expect(unread.stderr).toContain('cannot read ~/.cairn/env')
+    expect(seen).toEqual([])
   })
 
   it('is refused for a job that does not run under a key of its own', async () => {
@@ -375,13 +397,37 @@ describe('--all-instances, an instance not set up for the job', () => {
     expect(r.code).toBe(0)
   })
 
-  it('reports it for the dream, with no key or one the server knows as something else', async () => {
-    const wrong = await serve([[]], [], { forbidDream: true })
-    const home = await several({ bare: { url: wrong, key: KEYS.none }, wrong: { url: wrong, key: KEYS.dream } })
-    const r = await run(['dream', '--all-instances'], home, { CAIRN_AGENT: 'maintenance' })
-    expect(r.stdout).toContain('not set up: no CAIRN_API_KEY_MAINTENANCE')
-    expect(r.stdout).toContain("is not this instance's maintenance key")
-    expect(r.code).toBe(0)
+  it('reports it where the file holds a plain key and other agents\' keys, sending none of them', async () => {
+    const seen: Seen[] = []
+    const base = await serve([[]], seen)
+    const home = await several({ split: { url: base, key: `CAIRN_API_KEY=k-plain\n${KEYS.none}` } })
+    for (const [args, agent] of [[['dream'], 'maintenance'], [['memory', 'verify'], 'memory-review']] as const) {
+      const r = await run([...args, '--all-instances'], home, { CAIRN_AGENT: agent, CAIRN_API_KEY: 'k-ambient' })
+      expect(r.stdout).toContain('not set up: no CAIRN_API_KEY_')
+      expect(r.code).toBe(0)
+    }
+    expect(seen).toEqual([])
+  })
+
+  it.each([FORBIDDEN, UNAUTHORIZED])('fails on a key the server refuses as $code, names it, and still runs the others', async (refuse) => {
+    const refusing = await serve([[]], [], { refuse })
+    const seen: Seen[] = []
+    const base = await serve([[]], seen)
+    const review = await run(['memory', 'verify', '--all-instances'],
+      await several({ bad: { url: refusing, key: KEYS.review }, work: { url: base, key: KEYS.review } }), { CAIRN_AGENT: 'memory-review' })
+    expect(review.stderr).toContain(`the server refused CAIRN_API_KEY_MEMORY_REVIEW in ~/.cairn/instances/bad/env (${refuse.error})`)
+    expect(review.stderr).toContain('memory on instance bad failed (exit 1)')
+    expect(review.stdout).toContain('== instance work ==\nnothing to review')
+    expect(review.stdout).not.toContain('not set up')
+    expect(review.code).toBe(1)
+
+    const dream = await run(['dream', '--all-instances'],
+      await several({ bad: { url: refusing, key: KEYS.dream }, bare: { url: base, key: KEYS.none } }), { CAIRN_AGENT: 'maintenance' })
+    expect(dream.stderr).toContain(`the server refused CAIRN_API_KEY_MAINTENANCE in ~/.cairn/instances/bad/env (${refuse.error})`)
+    expect(dream.stderr).toContain('dream on instance bad failed (exit 1)')
+    expect(dream.stdout).toMatch(/== instance bare ==\nnot set up: no CAIRN_API_KEY_MAINTENANCE/)
+    expect(dream.stderr + review.stderr).not.toMatch(/k-maint|k-review/)
+    expect(dream.code).toBe(1)
   })
 
   it('still exits 1 when an instance that is set up fails', async () => {

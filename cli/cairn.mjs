@@ -3604,9 +3604,10 @@ const HELP = `cairn — agent-first task tracker and shared memory
                                    what holds and rejects each with its evidence; what it
                                    cannot check stays open, one line each on <ref>
     cairn dream [--day D] [--dry-run] [--no-model]  the nightly pass, as maintenance
-    cairn dream|memory verify --skip-unkeyed   an instance with no key for the job (or, for
-                                   the dream, one the server does not know as maintenance)
-                                   is reported as not set up, exit 0; --all-instances implies it
+    cairn dream|memory verify --skip-unkeyed   an instance whose env has no entry for the
+                                   job's own key is reported as not set up, exit 0;
+                                   --all-instances implies it. An entry that is empty or
+                                   that the server refuses is a failure
     cairn graph <slug|ref|anchor|uri> [--depth 1-3]  its neighbourhood, nodes and edges
     cairn know [<slug>|<query>]    read it back, or list what applies here
     cairn know --gaps              where the memory has holes
@@ -5540,29 +5541,50 @@ const REVIEW_LEFT_PATH = () => join(MUTABLE_DIR, 'memory-review-left.json')
 
 /**
  * `--skip-unkeyed`, which the scheduled dream and memory review pass and
- * `--all-instances` implies for them: an instance this machine holds no key
- * of the job's own for is reported as not set up in one line, exit 0. A
+ * `--all-instances` implies for them: an instance whose env file has no entry
+ * for the job's own key is reported as not set up in one line, exit 0. A
  * machine connected to several instances needs not pair every job's key on
  * every one, and a nightly exit 3 on the one that has none buries the failures
  * that mean something.
+ *
+ * Only the absent entry counts, whatever other key is at hand: the plain
+ * CAIRN_API_KEY, in the file or the environment, is another identity's and is
+ * not borrowed. An entry that is there and empty, or a file that cannot be
+ * read, is a broken setup and fails; so does a key the server refuses
+ * (`jobKeyRefused`).
  */
-const skipUnkeyed = (why) => {
-  if (!flags['skip-unkeyed']) return false
+const notSetUp = (entry, job) => {
+  readFlags.add('skip-unkeyed') // taken also where there is a key, and so nothing to skip
+  if (FILE_ENV[entry] === '') die(`cairn ${job}: ${entry} in ${ENV_LABEL} is empty; put the key there, or remove the line if this instance does not run it`, 3)
+  if (FILE_ENV[entry] !== undefined || !flags['skip-unkeyed']) return false
+  if (INSTANCE_REFUSAL) requireKey() // no instance, or the wrong one: exits with its own words
+  const path = join(STATE_DIR, 'env')
+  if (existsSync(path)) {
+    try { readFileSync(path, 'utf8') } catch (error) { die(`cairn ${job}: cannot read ${ENV_LABEL} (${error.code ?? 'error'})`, 3) }
+  }
+  const why = `no ${entry} in ${ENV_LABEL}, so the ${job} does not run here`
   // What the run would have read is moot once it does not run.
   for (const flag of Object.keys(typedFlags)) readFlags.add(flag)
   emit({ notSetUp: why }, { lines: () => [`not set up: ${why}`] })
   return true
 }
 
+/** The server turned the job's key away: said with the entry it came from, never the key. */
+const jobKeyRefused = (job) => (payload) => {
+  if (payload?.code !== 'forbidden' && payload?.code !== 'unauthorized') return undefined
+  const from = process.env.CAIRN_API_KEY ? 'CAIRN_API_KEY in the environment'
+    : `${OWN_KEY ? keyNameFor(AGENT) : 'CAIRN_API_KEY'} in ${ENV_LABEL}`
+  die(`cairn ${job}: the server refused ${from} (${payload.error})`)
+}
+
 const reviewProposals = async () => {
-  readFlags.add('skip-unkeyed') // taken also where there is a key, and so nothing to skip
   if (process.env.CAIRN_REVIEWER) die('cairn memory verify does not run inside a review')
   const dry = Boolean(flags['dry-run'])
   if (!AGENT || AGENT === 'maintenance' || AGENT === 'erasure') {
     die('cairn memory verify runs under a key of its own, never maintenance: CAIRN_AGENT=memory-review ' +
       '(`cairn setup --maintenance` pairs it)', 3)
   }
-  if (!OWN_KEY && !process.env.CAIRN_API_KEY && skipUnkeyed(`no ${keyNameFor(AGENT)} in ${ENV_LABEL}, so the memory review does not run here`)) return
+  if (notSetUp(keyNameFor(AGENT), 'memory verify')) return
   if (!OWN_KEY || KEY !== OWN_KEY) {
     die(`cairn memory verify needs ${keyNameFor(AGENT)} in ${ENV_LABEL}: it settles under its own key, never a borrowed one`, 3)
   }
@@ -5570,7 +5592,7 @@ const reviewProposals = async () => {
   if (!Number.isInteger(limit) || limit < 1) die('--limit needs a whole number above 0')
   const notify = flags.notify ? valueFlag('notify', ': the task to note what is left on') : null
 
-  const open = await request('GET', '/api/v1/memory/proposals')
+  const open = await request('GET', '/api/v1/memory/proposals', undefined, { onError: jobKeyRefused('memory verify') })
   // A contradiction is a person's; the rest an agent may settle within the caps.
   const proposals = (open.results ?? []).filter((p) => p.op !== 'contradiction').slice(0, limit)
   if (!proposals.length) {
@@ -8020,17 +8042,11 @@ const commands = {
    */
   async dream() {
     if (process.env.CAIRN_DREAMER) die('cairn dream does not run inside a dream')
-    readFlags.add('skip-unkeyed')
     const day = valueFlag('day', ': YYYY-MM-DD') ?? yesterday()
-    if (!KEY && skipUnkeyed(`no ${keyNameFor(AGENT || 'maintenance')} in ${ENV_LABEL}, so the dream does not run here`)) return
-    // A key under that name the server does not know as maintenance is the
-    // same thing for a schedule: this instance has no dreamer here.
+    if (notSetUp(keyNameFor('maintenance'), 'dream')) return
     const plan = await request('GET', '/api/v1/memory/dream/plan?' + new URLSearchParams({ day }), undefined, {
-      onError: (payload) => (payload?.code === 'forbidden' &&
-        skipUnkeyed(`${OWN_KEY ? keyNameFor(AGENT) : 'the key'} in ${ENV_LABEL} is not this instance's maintenance key (${payload.error}), so the dream does not run here`)
-        ? null : undefined),
+      onError: jobKeyRefused('dream'),
     })
-    if (plan === null) return
     if (plan.alreadyDreamed && !flags['dry-run']) {
       return process.stdout.write('already dreamed ' + day + '\n')
     }
@@ -8048,7 +8064,7 @@ const commands = {
     const payload = { day, stamp: plan.stamp, ...night }
     payload.journal = (night.journal ? night.journal + '\n\n' : '') + 'Dreamt by ' + how + '.'
     if (flags['dry-run']) return emit(payload)
-    const r = await request('POST', '/api/v1/memory/dream/apply', payload)
+    const r = await request('POST', '/api/v1/memory/dream/apply', payload, { onError: jobKeyRefused('dream') })
     if (FORMAT !== 'tsv') return emit(r)
     const a = r.applied
     process.stdout.write(
