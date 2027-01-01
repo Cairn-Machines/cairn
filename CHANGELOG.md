@@ -9,6 +9,8 @@ out under **Breaking** with what to do about it.
 
 ## [Unreleased]
 
+## [0.32.0] — 2027-01-01
+
 ### Added
 
 - A session says which machine it ran on: `host`, from the `X-Cairn-Host` the CLI already sends
@@ -2755,7 +2757,8 @@ which it became something somebody else could reasonably run.
   vitals, sweep transcripts from runtimes that have no session-end event.
 - Backup and restore-drill scripts, because an untested backup is not a backup.
 
-[Unreleased]: https://github.com/montytorr/cairn/compare/v0.31.1...HEAD
+[Unreleased]: https://github.com/montytorr/cairn/compare/v0.32.0...HEAD
+[0.32.0]: https://github.com/montytorr/cairn/compare/v0.31.1...v0.32.0
 [0.31.1]: https://github.com/montytorr/cairn/compare/v0.31.0...v0.31.1
 [0.31.0]: https://github.com/montytorr/cairn/compare/v0.30.1...v0.31.0
 [0.30.1]: https://github.com/montytorr/cairn/compare/v0.30.0...v0.30.1
