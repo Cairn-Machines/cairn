@@ -65,33 +65,52 @@ describe('the knowledge map (CAIRN-463)', () => {
 
 /**
  * What the map costs (CAIRN-463), at a corpus the size of today's and at ten
- * times it. Budgets with room for a loaded machine; the measured numbers on
- * an M-series Mac are about a third of them. A failure here means the map
- * grew a cost, not that the machine was busy.
+ * times it. Time is the processor time the build used, counted in runs of a
+ * fixed reference job made just before and just after: a busy machine, or a slow
+ * core, slows both. Measured on an M-series Mac under load: 11 to 14 runs, and 29
+ * to 34. A failure here means the map grew a cost.
  */
 describe('the map stays within budget', () => {
-  const measure = (entries: number) => {
-    const corpus = syntheticCorpus(entries)
-    const started = performance.now()
-    const graph = assembleMap(corpus)
-    const ms = performance.now() - started
-    const json = JSON.stringify(packGraph(graph))
-    return { graph, ms, bytes: json.length, gzip: gzipSync(json).length }
+  const cpu = (work: () => void) => {
+    const from = process.cpuUsage()
+    work()
+    const { user, system } = process.cpuUsage(from)
+    return (user + system) / 1000
+  }
+  // The same mix as the map's own work: keyed lookups, sorting, arithmetic.
+  const reference = () => {
+    const seen = new Map<string, number>()
+    for (let i = 0; i < 400_000; i++) {
+      const key = `k${(i * 7919) % 50_021}`
+      seen.set(key, (seen.get(key) ?? 0) + Math.sqrt(i))
+    }
+    expect([...seen].sort((a, b) => b[1] - a[1])).toHaveLength(50_021)
   }
 
-  it('builds today\'s corpus in under three seconds, in under 2.5 MB', () => {
-    const { graph, ms, bytes, gzip } = measure(3800)
+  const measure = (entries: number) => {
+    const corpus = syntheticCorpus(entries)
+    reference()
+    const before = cpu(reference)
+    let graph!: ReturnType<typeof assembleMap>
+    const spent = cpu(() => { graph = assembleMap(corpus) })
+    const cost = spent / ((before + cpu(reference)) / 2)
+    const json = JSON.stringify(packGraph(graph))
+    return { graph, cost, bytes: json.length, gzip: gzipSync(json).length }
+  }
+
+  it('builds today\'s corpus in under 30 reference runs, in under 2.5 MB', () => {
+    const { graph, cost, bytes, gzip } = measure(3800)
     expect(graph.stats.truncated).toBe(false)
-    expect(ms).toBeLessThan(3000)
+    expect(cost).toBeLessThan(30)
     expect(bytes).toBeLessThan(2_500_000)
     expect(gzip).toBeLessThan(600_000)
   })
 
-  it('holds ten times that to the cap, in under six seconds and 5 MB', () => {
-    const { graph, ms, bytes, gzip } = measure(38_000)
+  it('holds ten times that to the cap, in under 70 reference runs and 5 MB', () => {
+    const { graph, cost, bytes, gzip } = measure(38_000)
     expect(graph.stats.truncated).toBe(true)
     expect(graph.nodes.length + (graph.junctions?.length ?? 0)).toBeLessThanOrEqual(MAP_CAP)
-    expect(ms).toBeLessThan(6000)
+    expect(cost).toBeLessThan(70)
     expect(bytes).toBeLessThan(5_000_000)
     expect(gzip).toBeLessThan(1_000_000)
   })
