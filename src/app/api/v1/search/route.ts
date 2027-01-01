@@ -168,6 +168,8 @@ const taskResult = (row: SearchRow) => ({
 const unifiedResult = (row: SearchAllRow) => ({
   kind: row.kind,
   ref: row.ref,
+  // A session's ref is only its date; this is what `cairn session show` opens.
+  ...(row.kind === 'session' ? { id: row.id } : {}),
   title: row.title,
   subtitle: row.subtitle,
   project: row.project_key,

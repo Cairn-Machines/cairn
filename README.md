@@ -513,6 +513,7 @@ and `--resolution -` read from stdin, so long markdown stays off argv.
 | `--allow-dangling` (on `unlearn` without `--superseded-by`) | Delete an entry other live entries still `[[reference]]`. The delete is otherwise refused, naming the referrers; superseding it instead keeps their references landing somewhere |
 | `cairn entities` · `cairn entities assign\|unassign <key> --project A,B` · `cairn entities rename <key>` | Groupings a fact can be true of |
 | **Sessions and upkeep** | |
+| `cairn session show <ref>` | One session whole: what was asked, learned and done, what comes next, its files. The ref is the one `cairn check` prints (`2026-12-31/ab12cd34`); `cairn show` takes it too |
 | `cairn session list` · `cairn session checkpoint\|end --id <id>` | The episodic record; `checkpoint` records progress without ending it |
 | `cairn reconcile` | Release claims that went quiet for two hours (`doing` goes back to `todo`): your own, or the whole workspace under the `maintenance` key (the scheduled job) |
 | `cairn vitals [--all]` | Is the memory still being written, against the week before, and what looks wrong: claims with no genuine activity past 2h and 24h, whether the reaper released anything in 7 days, sessions and their summarised share per runtime and host, knowledge never verified. `--all` adds whether it is being *read*: searches, how many widened or came back empty, tasks filed without checking first, and each recent `asked for, not held: <slug>`. `--notify <ref>` posts the findings as a note on that task, and stays silent when there are none |
@@ -1256,6 +1257,12 @@ cairn note ACME-42 "…" --instance work                                # or CAI
   which instance issued it — and so is a `CAIRN_BASE_URL` that disagrees with the chosen one.
 - People are per instance too: `--assignee me` is resolved by the server that answers, as
   the human behind that instance's key.
+- `"lookup": "all"` in `instances.json` makes `cairn check` search every instance, the
+  routed one first and each named. `--instance`, `CAIRN_INSTANCE` and `--project` still read one.
+- A private session need not follow its directory's route. In `~/.cairn/config.json`,
+  `"privateSessions": {"instance": "personal", "match": ["<conversation id>", "<word>"]}` records
+  a session on that instance when a tool call it made, or its summary, contains one of the strings
+  (case ignored). A mention in the prompt or in a tool's output does not count.
 - Without `instances.json` nothing changes.
 
 **Which instance a command goes to**, when it does not say, is decided in this order, and

@@ -14,6 +14,8 @@ const listQuery = z.object({
   /** Real work only, for Cairn OS's memory backfill (COS-2417): Cairn OS keys only. */
   real: z.enum(['1', 'true']).optional(),
   since: z.string().datetime({ offset: true }).optional(),
+  /** One session, by the start of its id or its runtime's id; the answer names its files. */
+  id: z.string().min(8).max(200).optional(),
   /** Keyset cursor from a previous page's `next`. */
   before: z.string().max(200).optional(),
   limit: z.coerce.number().int().min(1).max(100).default(20),
@@ -59,6 +61,7 @@ export const GET = route({
         completed: r.completed,
         nextSteps: r.next_steps,
         files: (r.files ?? []).length,
+        ...(parsed.data.id ? { filePaths: r.files ?? [] } : {}),
         taskRefs: r.task_refs ?? [],
       })),
     })

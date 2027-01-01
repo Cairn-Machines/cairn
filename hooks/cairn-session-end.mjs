@@ -294,7 +294,14 @@ const humanText = (raw) => {
  */
 const strings = (value) =>
   Array.isArray(value) ? value.filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim()) : []
-const EMPTY_CONFIG = { skipSchedules: [], extractorScripts: [], scheduledPrompts: [] }
+const EMPTY_CONFIG = { skipSchedules: [], extractorScripts: [], scheduledPrompts: [], privateSessions: null }
+/** Where a private session is recorded and what marks one: both, or the setting is off (CAIRN-470). */
+const privateSetting = (value) => {
+  const match = strings(value?.match).map((m) => m.toLowerCase())
+  return typeof value?.instance === 'string' && value.instance.trim() && match.length
+    ? { instance: value.instance.trim(), match }
+    : null
+}
 export const readHookConfig = (path) => {
   const override = (process.env.CAIRN_CONFIG ?? '').trim()
   const file = path ?? (override && isAbsolute(override) ? override : join(homedir(), '.cairn', 'config.json'))
@@ -304,6 +311,7 @@ export const readHookConfig = (path) => {
       skipSchedules: strings(config.skipSchedules).map((id) => id.toLowerCase()),
       extractorScripts: strings(config.extractorScripts),
       scheduledPrompts: strings(config.scheduledPrompts),
+      privateSessions: privateSetting(config.privateSessions),
     }
   } catch {
     return EMPTY_CONFIG
@@ -1596,6 +1604,37 @@ const identityEnv = ({ platform, agent }) => {
   return env
 }
 
+/**
+ * The instance a private session goes to, whatever its directory's route says,
+ * or null. What counts is what the session did or what its summary would
+ * publish: a private conversation's id in a tool's input, or a listed word in
+ * the summary. A tool's output and the prompt do not: both list private places
+ * nobody went to.
+ */
+const TOOL_CALLS = new Set(['tool_use', 'toolCall', 'tool_call', 'custom_tool_call', 'function_call', 'local_shell_call'])
+const toolInputsIn = (value, out = []) => {
+  if (!value || typeof value !== 'object') return out
+  if (TOOL_CALLS.has(value.type)) out.push(JSON.stringify(value.input ?? value.arguments ?? value.action ?? ''))
+  else for (const child of Object.values(value)) toolInputsIn(child, out)
+  return out
+}
+export const privateInstanceFor = async (path, texts, setting) => {
+  if (!setting) return null
+  const hit = (text) => {
+    const low = String(text ?? '').toLowerCase()
+    return setting.match.some((m) => low.includes(m))
+  }
+  if (texts.some(hit)) return setting.instance
+  const stream = createInterface({ input: createReadStream(path), crlfDelay: Infinity })
+  for await (const line of stream) {
+    if (!hit(line)) continue
+    try {
+      if (toolInputsIn(JSON.parse(line)).some(hit)) return setting.instance
+    } catch { /* a torn last line */ }
+  }
+  return null
+}
+
 const post = (args, identity) =>
   new Promise((resolve) => {
     const child = spawn(CLI, args, {
@@ -1837,6 +1876,11 @@ const record = async (payload, opts = {}) => {
   ]) {
     if (summary[key]) args.push(flag, String(summary[key]).slice(0, 8000))
   }
+
+  const privateTo = await privateInstanceFor(
+    transcriptPath, [request, summary.learned, summary.completed, summary.next_steps], readHookConfig().privateSessions,
+  )
+  if (privateTo) args.push('--instance', privateTo)
 
   let code = await post(args, { platform, agent })
   // A CLI older than these flags refuses them (exit 2) and writes nothing:

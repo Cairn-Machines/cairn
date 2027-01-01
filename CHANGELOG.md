@@ -9,6 +9,31 @@ out under **Breaking** with what to do about it.
 
 ## [Unreleased]
 
+## [0.31.0] — 2027-01-01
+
+### Added
+
+- `cairn session show <ref>` reads one session whole: what was asked, learned and done, what comes next, and
+  its files. `cairn check` now prints a session as `2026-12-31/ab12cd34`, which it and `cairn show` open; before,
+  a session hit showed only its day and title, and nothing could read the rest. API: `GET /api/v1/sessions?id=`,
+  and `id` on session hits of `/api/v1/search`.
+
+## [0.30.1] — 2027-01-01
+
+### Fixed
+
+- The deploy's image build type-checks again: `.dockerignore` left out `.github/scripts`, which a test
+  imports, so 0.30.0 never deployed. A test now checks the build context holds what the sources import.
+
+## [0.30.0] — 2027-01-01
+
+### Added
+
+- `cairn check` searches every instance of a machine whose `instances.json` says
+  `"lookup": "all"`, each section named (CAIRN-470).
+- `privateSessions` in `~/.cairn/config.json` records a private session on the instance it
+  names, whatever its directory's route (CAIRN-470).
+
 ### Changed
 
 - CI's check job runs on every push to main again, even when a pull request already passed the same tree: it is the
@@ -2708,7 +2733,10 @@ which it became something somebody else could reasonably run.
   vitals, sweep transcripts from runtimes that have no session-end event.
 - Backup and restore-drill scripts, because an untested backup is not a backup.
 
-[Unreleased]: https://github.com/montytorr/cairn/compare/v0.29.0...HEAD
+[Unreleased]: https://github.com/montytorr/cairn/compare/v0.31.0...HEAD
+[0.31.0]: https://github.com/montytorr/cairn/compare/v0.30.1...v0.31.0
+[0.30.1]: https://github.com/montytorr/cairn/compare/v0.30.0...v0.30.1
+[0.30.0]: https://github.com/montytorr/cairn/compare/v0.29.0...v0.30.0
 [0.29.0]: https://github.com/montytorr/cairn/compare/v0.28.2...v0.29.0
 [0.28.2]: https://github.com/montytorr/cairn/compare/v0.28.1...v0.28.2
 [0.28.1]: https://github.com/montytorr/cairn/compare/v0.28.0...v0.28.1

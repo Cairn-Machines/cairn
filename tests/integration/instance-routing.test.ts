@@ -492,4 +492,43 @@ describe('routing a command to its instance', () => {
     for (const out of [shown.stdout, byDefault.stdout, list.stdout]) expect(out).not.toContain('crn_')
     expect(await readFile(join(home, '.cairn', 'instances.json'), 'utf8')).toContain('"match": "exact"')
   })
+
+  describe('check with "lookup": "all" (CAIRN-470)', () => {
+    const both = { unclassified: { mode: 'default', instance: 'personal' }, lookup: 'all' }
+
+    it('searches the other instance too, under its own key, and says which is which', async () => {
+      await configure(both)
+      const found = await run(home, ['check', 'the login', '--kinds', 'session'])
+      expect(found.code).toBe(0)
+      expect(where()).toEqual({ personal: 1, work: 1 })
+      expect(seenB[0]?.auth).toBe('Bearer crn_work')
+      expect(seenB[0]?.path).toContain('kinds=session')
+      expect(found.stdout).toContain('also on work')
+    })
+
+    it('keeps one JSON document, each row naming its instance', async () => {
+      await configure(both)
+      const found = await run(home, ['check', 'the login', '--json'])
+      expect(JSON.parse(found.stdout).results).toEqual([])
+      expect(where()).toEqual({ personal: 1, work: 1 })
+    })
+
+    it('reads one instance when it is named, when a project is, and without the setting', async () => {
+      await configure(both)
+      await run(home, ['check', 'x', '--instance', 'work'])
+      expect(where()).toEqual({ personal: 0, work: 1 })
+      await run(home, ['check', 'x', '--project', 'HOME'])
+      expect(where()).toEqual({ personal: 1, work: 1 })
+      await configure({ unclassified: { mode: 'default', instance: 'personal' } })
+      await run(home, ['check', 'x'])
+      expect(where()).toEqual({ personal: 2, work: 1 })
+    })
+
+    it('still answers when the other instance is down, and says what is missing', async () => {
+      await configure({ ...both, instances: { personal: { url: a }, work: { url: await unreachableUrl() } } })
+      const found = await run(home, ['check', 'x'])
+      expect(found.code).toBe(0)
+      expect(found.stderr).toContain('work could not be searched')
+    })
+  })
 })

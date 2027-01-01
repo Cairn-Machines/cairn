@@ -1,7 +1,9 @@
 node_modules
 .next
 .git
-.github
+.github/*
+# type-checked by the build: src/lib/ci-tree-reuse.test.ts imports it
+!.github/scripts
 cli/node_modules
 cli/dist
 coverage
