@@ -1256,6 +1256,12 @@ cairn note ACME-42 "…" --instance work                                # or CAI
   which instance issued it — and so is a `CAIRN_BASE_URL` that disagrees with the chosen one.
 - People are per instance too: `--assignee me` is resolved by the server that answers, as
   the human behind that instance's key.
+- `"lookup": "all"` in `instances.json` makes `cairn check` search every instance, the
+  routed one first and each named. `--instance`, `CAIRN_INSTANCE` and `--project` still read one.
+- A private session need not follow its directory's route. In `~/.cairn/config.json`,
+  `"privateSessions": {"instance": "personal", "match": ["<conversation id>", "<word>"]}` records
+  a session on that instance when a tool call it made, or its summary, contains one of the strings
+  (case ignored). A mention in the prompt or in a tool's output does not count.
 - Without `instances.json` nothing changes.
 
 **Which instance a command goes to**, when it does not say, is decided in this order, and

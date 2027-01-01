@@ -938,3 +938,39 @@ describe('scheduled runs, heartbeats and Cairn OS anchors (COS-2417)', () => {
     expect(argValue(second, '--id')).toBe('old-cli')
   })
 })
+
+/** Work goes where its directory is routed; a private conversation does not follow it there (CAIRN-470). */
+describe('a private session', () => {
+  const SPACE = 'c8d75b1a-f5f2-42e4-888c-95758740dba6'
+  const setting = (value: unknown) => {
+    mkdirSync(join(dir, '.cairn'), { recursive: true })
+    writeFileSync(join(dir, '.cairn', 'config.json'), JSON.stringify({ privateSessions: value }))
+  }
+  const bash = (command: string) => assistant([{ type: 'tool_use', name: 'Bash', input: { command } }])
+  const recorded = async (rows: unknown[]) => {
+    const path = transcript('private', rows)
+    await run({ transcript_path: path, session_id: 'sess-private', cwd: '/work/demo' })
+    return argValue(lines('cli.jsonl')[0], '--instance')
+  }
+
+  it('goes to the private instance when a command used a listed conversation', async () => {
+    setting({ instance: 'personal', match: [SPACE] })
+    expect(await recorded([user('Answer the question'), bash(`cairn-os howff say ${SPACE} "ok"`)])).toBe('personal')
+  })
+
+  it('goes there when the summary would publish a listed word, in any case', async () => {
+    setting({ instance: 'personal', match: ['LOGIN redirect'] })
+    expect(await recorded([user('Please help'), edit('/work/demo/auth.ts')])).toBe('personal')
+  })
+
+  it('stays on the route when the id is only in the prompt or in what a tool returned', async () => {
+    setting({ instance: 'personal', match: [SPACE] })
+    const listing = user('x', { message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: SPACE }] } })
+    expect(await recorded([user(`Your private space is ${SPACE}`), bash('cairn-os howff spaces'), listing])).toBeUndefined()
+  })
+
+  it('is off without a complete setting', async () => {
+    setting({ match: [SPACE] })
+    expect(await recorded([user('Answer'), bash(`cairn-os howff say ${SPACE} "ok"`)])).toBeUndefined()
+  })
+})
