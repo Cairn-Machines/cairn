@@ -9,9 +9,9 @@ import {
   learnedLines,
   monthOf,
   NIGHT_CAPS,
-  outsidePlan,
   EPISODE_LINKS_CAP,
   stampProblem,
+  withinPlan,
 } from './memory-dream'
 
 const NOW = Date.parse('2026-12-16T03:30:00Z')
@@ -62,29 +62,46 @@ describe('the stamp', () => {
 describe('an apply stays inside its plan', () => {
   const allowed = { sessions: ['s1'], tasks: ['COS-1'], slugs: ['a', 'b'] }
   const none = { episodes: [], links: [], proposals: [] }
+  const good = {
+    episodes: [{ sessions: ['s1'], tasks: ['cos-1'] }],
+    links: [{ slug: 'a', to: 'b' }, { slug: 'a', to: 'COS-1' }],
+    proposals: [{ op: 'promote', session: 's1' }, { op: 'supersede', slug: 'a', other: 'b' }],
+  }
 
-  it('passes what the plan offered', () => {
-    expect(outsidePlan({
-      episodes: [{ sessions: ['s1'], tasks: ['cos-1'] }],
-      links: [{ slug: 'a', to: 'b' }, { slug: 'a', to: 'COS-1' }],
-      proposals: [{ op: 'promote', session: 's1' }, { op: 'supersede', slug: 'a', other: 'b' }],
-    }, allowed)).toEqual([])
+  it('keeps what the plan offered', () => {
+    expect(withinPlan(good, allowed)).toEqual({ kept: good, dropped: [] })
   })
 
-  it('names every session, task and entry it was never shown', () => {
-    expect(outsidePlan({
-      ...none,
-      episodes: [{ sessions: ['s9'], tasks: ['COS-9'] }],
-      links: [{ slug: 'secret-note', to: 'a' }],
-      proposals: [{ op: 'archive', slug: 'someone-elses' }, { op: 'promote' }],
-    }, allowed)).toEqual([
-      'session s9', 'task COS-9', 'entry secret-note', 'entry someone-elses', 'a promotion without a planned session (none)',
-    ])
+  it('drops each item naming something it was never shown, says which, and keeps the rest', () => {
+    expect(withinPlan({
+      episodes: [...good.episodes, { sessions: ['s1', 's9'], tasks: ['COS-9'] }],
+      links: [{ slug: 'secret-note', to: 'a' }, { slug: 'a', to: 'COS-9' }, ...good.links],
+      proposals: [{ op: 'archive', slug: 'someone-elses' }, { op: 'promote' }, { op: 'supersede', slug: 'a', other: 'z' }, ...good.proposals],
+    }, allowed)).toEqual({
+      kept: good,
+      dropped: [
+        'episode 2: session s9, task COS-9',
+        'link 1: entry secret-note',
+        'link 2: link target COS-9',
+        'proposal 1 (archive): entry someone-elses',
+        'proposal 2 (promote): a promotion without a planned session (none)',
+        'proposal 3 (supersede): entry z',
+      ],
+    })
   })
 
-  it('caps what one episode cites', () => {
-    const many = Array.from({ length: EPISODE_LINKS_CAP + 1 }, () => 's1')
-    expect(outsidePlan({ ...none, episodes: [{ sessions: many, tasks: [] }] }, allowed)[0]).toContain(`over ${EPISODE_LINKS_CAP}`)
+  it('drops an episode that cites too much, and only that one', () => {
+    const atCap = { sessions: Array.from({ length: EPISODE_LINKS_CAP }, () => 's1'), tasks: [] }
+    const over = { sessions: atCap.sessions, tasks: ['COS-1'] }
+    expect(withinPlan({ ...none, episodes: [over, atCap] }, allowed)).toEqual({
+      kept: { ...none, episodes: [atCap] },
+      dropped: [`episode 1: cites over ${EPISODE_LINKS_CAP} sessions and tasks`],
+    })
+  })
+
+  it('says a few of many strangers, and how many more', () => {
+    const { dropped } = withinPlan({ ...none, episodes: [{ sessions: ['x1', 'x2', 'x3', 'x4', 'x5', 'x6', 'x7'], tasks: [] }] }, allowed)
+    expect(dropped).toEqual(['episode 1: session x1, session x2, session x3, session x4, session x5 and 2 more'])
   })
 })
 

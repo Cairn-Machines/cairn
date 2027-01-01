@@ -100,9 +100,11 @@ export const memoryPaths = ({ json, body, okResponse, errorResponse }: OpenapiHe
       description:
         'Episodes (at most 1,500 characters, contact details and secrets taken out), links (at most 80) and proposals ' +
         'only. Nothing is merged, superseded or archived here: those are proposals someone else accepts. Once per day, ' +
-        'with a stamp under 12 hours old, maintenance key only. Applies the retention defaults on the way out.',
+        'with a stamp under 12 hours old, maintenance key only. An item that names ' +
+        'something its plan did not offer, or an episode citing over 40 sessions and tasks, is dropped and listed in ' +
+        '`skipped`; a night with nothing left is refused. Applies the retention defaults on the way out.',
       requestBody: body(json(dreamApplySchema)),
-      responses: { '200': okResponse('{ day, applied, skipped, retention }.'), '403': errorResponse, '409': errorResponse },
+      responses: { '200': okResponse('{ day, applied, skipped, outsidePlan, retention }.'), '403': errorResponse, '409': errorResponse },
     },
   },
   '/memory/day': {
